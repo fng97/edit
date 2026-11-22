@@ -894,15 +894,26 @@ fn formatDocument(
         if (is_test) break :blk try formatDocumentWithTestFormatter(document.items, scratch_buffer);
 
         const extension = std.meta.stringToEnum(
-            enum { @".zig", @".zon", @".md", @".sh", @".c", @".h", @".cpp", @".hpp" },
+            enum {
+                @".c",
+                @".cpp",
+                @".h",
+                @".hpp",
+                @".md",
+                @".py",
+                @".sh",
+                @".zig",
+                @".zon",
+            },
             std.fs.path.extension(file_path),
         ) orelse return error.FormatterNotConfigured;
 
         break :blk try runFormatter(io, switch (extension) {
-            .@".zig", .@".zon" => &.{ "zig", "fmt", "--stdin" },
-            .@".md" => &.{ "prettier", "--parser", "markdown" },
-            .@".sh" => &.{ "shfmt", "--indent", "4" },
             .@".c", .@".h", .@".cpp", .@".hpp" => &.{ "clang-format", "--style=Google" },
+            .@".md" => &.{ "prettier", "--parser", "markdown" },
+            .@".py" => &.{ "ruff", "format", "-" },
+            .@".sh" => &.{ "shfmt", "--indent", "4" },
+            .@".zig", .@".zon" => &.{ "zig", "fmt", "--stdin" },
         }, document.items, scratch_buffer);
     };
 
