@@ -7,20 +7,23 @@
 
 ## TODO
 
-- Add smart case search (`std.ascii.findIgnoreCasePos`).
-- Detect external changes to file.
+- Add `{`, `}`, `_`, and `%` motions.
+- Add `*` motion.
+- Add mouse scroll.
 - Yank, cut, and paste using system clipboard: `CSI ? 2004 h`, `CSI ? 2004 l`,
   `CSI 200 ~`, and `CSI 201 ~`.
+- Add go-to-definition support. First for same-file. If not in same file, open a
+  new tab and do the fzf search there.
+- Add smart case search (`std.ascii.findIgnoreCasePos`), custom one for reverse
+  search.
+- Undo. Use a ring buffer for fixed-size, overwriting oldest entries.
+- Detect external changes to file.
 - Basic find and replace.
 - Can command prompt use scratch buffer and just limit on viewport width?
 - Display symbol for newlines.
 - Newlines should be included when highlighting. I think it's related to the
   above. Can't highlight a blank cell.
-- Add `{`, `}`, `_`, and `%` motions.
-- Reduce fuzzer error paths. Only generate valid data.
 - Add tests for every error path.
-- Fix all fuzzer bugs.
-- Basic undo/redo. For now just individual modifications.
 - Add visual fuzzing repro replay tool.
 - Add hard wrapping functionality (e.g. for git message formatting).
 - Optimise rendering: keep render the same but double buffer and cell diff.
