@@ -20,6 +20,7 @@ const esc_highlight_background = "\x1b[47m"; // white (light gray on most palett
 const esc_line_number_foreground = "\x1b[33m"; // yellow
 const esc_colour_reset = "\x1b[0m";
 
+const row_count_min = 2;
 const col_count_min = 32;
 
 io: std.Io,
@@ -489,7 +490,7 @@ fn focus(editor: *Editor, cursor: Position) error{ ViewportTooSmall, ViewportToo
     const line_offset = cursor.line_offset;
 
     // Check viewport dimensions.
-    if (row_count < 2) return error.ViewportTooSmall;
+    if (row_count < row_count_min) return error.ViewportTooSmall;
     if (row_count > row_count_max) return error.ViewportTooLarge;
     if (col_count < col_count_min) return error.ViewportTooSmall;
     if (col_count > col_count_max) return error.ViewportTooLarge;
@@ -732,6 +733,7 @@ pub fn start(editor: *Editor) !void {
     const cursor_position = position(editor.document.items, editor.cursor.offset);
     try editor.focus(cursor_position);
     editor.centreCursorVertically();
+    try editor.focus(cursor_position); // in case centring widens the gutter
     try editor.render(cursor_position);
 }
 
@@ -2814,65 +2816,86 @@ pub const EditorFuzzContext = struct {
     scratch_buffer: [file_size_max]u8 = undefined,
     prompt_buffer: [col_count_max - 1]u8 = undefined,
     search_buffer: [col_count_max - 1]u8 = undefined,
-};
 
-pub fn fuzzEditor(ctx: *EditorFuzzContext, smith: *std.testing.Smith) !void {
-    @disableInstrumentation();
-
-    // Generate editor state.
-    const file_size = smith.slice(&ctx.file_buffer);
-    const file = ctx.file_buffer[0..file_size];
-    const file_path_size = smith.slice(&ctx.file_path_buffer);
-    const file_path = ctx.file_path_buffer[0..file_path_size];
-    const row_count = smith.valueRangeAtMost(u32, 0, EditorFuzzContext.row_count_max);
-    const col_count = smith.valueRangeAtMost(u32, 0, EditorFuzzContext.col_count_max);
-    const line_count: u32 = @intCast(std.mem.countScalar(u8, file, '\n') + 1);
-    const cursor_line_number = smith.valueRangeLessThan(u32, 0, line_count);
-    const cursor_line_offset = smith.valueRangeLessThan(u32, 0, EditorFuzzContext.col_count_max);
-
-    var discarding_writer: std.Io.Writer.Discarding = .init(&.{});
-    var file_reader: std.Io.Reader = .fixed(file);
-    var editor = Editor.init(.{
-        .io = .failing,
-        .buffers = .{
+    fn buffers(ctx: *EditorFuzzContext) Buffers {
+        return .{
             .document = &ctx.document_buffer,
             .clipboard = &ctx.clipboard_buffer,
             .scratch = &ctx.scratch_buffer,
             .prompt = &ctx.prompt_buffer,
             .search = &ctx.search_buffer,
-        },
+        };
+    }
+};
+
+pub fn fuzzEditor(ctx: *EditorFuzzContext, smith: *std.testing.Smith) !void {
+    @disableInstrumentation();
+
+    const row_count_max = EditorFuzzContext.row_count_max;
+    const col_count_max = EditorFuzzContext.col_count_max;
+
+    // Generate editor state.
+    const file_size = smith.sliceWeightedBytes(&ctx.file_buffer, &.{
+        .value(u8, '\n', 1),
+        .rangeAtMost(u8, 0x20, 0x7E, 1),
+    });
+    const file = ctx.file_buffer[0..file_size];
+    if (file.len != 0 and file[file.len - 1] != '\n') file[file.len - 1] = '\n';
+    const file_path_size = smith.slice(&ctx.file_path_buffer);
+    const file_path = ctx.file_path_buffer[0..file_path_size];
+    const row_count = smith.valueRangeAtMost(u32, row_count_min, row_count_max);
+    const col_count = smith.valueRangeAtMost(u32, col_count_min, col_count_max);
+    const line_count: u32 = @intCast(std.mem.countScalar(u8, file, '\n') + 1);
+    const cursor_line_number = smith.valueRangeLessThan(u32, 0, line_count);
+    const cursor_line_offset = smith.valueRangeLessThan(u32, 0, col_count_max);
+
+    var discarding_writer: std.Io.Writer.Discarding = .init(&.{});
+    var file_reader: std.Io.Reader = .fixed(file);
+    var editor = try Editor.init(.{
+        .io = .failing,
+        .buffers = ctx.buffers(),
         .file_path = file_path,
         .file_reader = &file_reader,
         .writer = &discarding_writer.writer,
         .col_count = col_count,
         .row_count = row_count,
-        .col_count_max = EditorFuzzContext.col_count_max,
-        .row_count_max = EditorFuzzContext.row_count_max,
+        .col_count_max = col_count_max,
+        .row_count_max = row_count_max,
         .cursor_line_number = cursor_line_number,
         .cursor_line_offset = cursor_line_offset,
         .is_test = true,
-    }) catch |err| switch (err) {
-        error.FileTooLong,
-        error.FileContainsInvalidCharacter,
-        => return,
-        else => return err,
-    };
+    });
 
-    editor.start() catch |err| switch (err) {
-        error.ViewportTooLarge,
-        error.ViewportTooSmall,
-        => return,
-        else => return err,
-    };
-    while (true) {
-        const event: Event = smith.value(Event); // generate input
-        if (event == .ascii and !characterValid(event.ascii)) continue; // valid ascii only
-        if (editor.tick(event) catch |err| switch (err) {
-            error.ViewportTooLarge,
-            error.ViewportTooSmall,
-            => return,
-            else => return err,
-        }) continue else return;
+    try editor.start();
+
+    while (!smith.eos()) {
+        const input_ascii_weights: []const std.testing.Smith.Weight =
+            &.{.rangeAtMost(u8, 0x20, 0x7E, 1)};
+
+        const event: Event = switch (smith.value(std.meta.Tag(Event))) {
+            .resize => .{
+                .resize = .{
+                    .row_count = smith.valueRangeLessThan(u32, row_count_min, row_count_max),
+                    .col_count = smith.valueRangeLessThan(u32, col_count_min, col_count_max),
+                },
+            },
+            .ascii => .{ .ascii = smith.valueWeighted(u8, input_ascii_weights) },
+            .chord => .{
+                .chord = .{
+                    .ascii = smith.valueWeighted(u8, input_ascii_weights),
+                    .modifiers = smith.value(Modifiers),
+                },
+            },
+            inline .backspace, .enter, .escape, .tab => |tag| tag,
+        };
+
+        const alive = try editor.tick(event);
+        if (!alive) {
+            // We only ever exit the editor from the command prompt or, if we tried to exit without
+            // saving, the confirmation prompt.
+            assert(event == .enter or event.ascii == 'y' or event.ascii == 'n');
+            return;
+        }
     }
 }
 
