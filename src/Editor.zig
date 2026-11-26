@@ -104,6 +104,20 @@ pub fn tick(editor: *Editor, event: Event) error{
     ViewportTooSmall,
     WriteFailed,
 }!bool {
+    // Check the event is valid.
+    switch (event) {
+        .ascii => |c| switch (c) {
+            0x20...0x7E => {},
+            else => std.debug.panic("invalid input ascii ({c})", .{c}),
+        },
+        .chord => |chord| switch (chord.ascii) {
+            0x20...'A' - 1, 'Z' + 1...0x7E => {},
+            'A'...'Z' => |c| std.debug.panic("CSI u ascii/unicode-key-code ({c}) is shifted", .{c}),
+            else => |c| std.debug.panic("invalid input chord ascii ({c})", .{c}),
+        },
+        else => {},
+    }
+
     if (event == .resize) {
         editor.viewport.row_count = event.resize.row_count;
         editor.viewport.col_count = event.resize.col_count;
@@ -182,12 +196,15 @@ pub fn tick(editor: *Editor, event: Event) error{
                         lineIndentation(editor.document.items, editor.cursor.offset);
                     // Doing multiple inserts. Make sure they won't fail. +1 for the newline.
                     if (editor.document.items.len + 1 + indentation <= editor.document.capacity) {
+                        const len_before = editor.document.items.len;
                         editor.cursor.moveMax(.right, editor.document.items); // go to end of line
                         insert(&editor.document, &editor.cursor, &editor.dirty, "\n") catch
                             unreachable;
+                        assert(editor.document.items[editor.cursor.offset] == '\n');
                         for (0..indentation) |_|
                             insert(&editor.document, &editor.cursor, &editor.dirty, " ") catch
                                 unreachable;
+                        assert(editor.document.items.len == len_before + 1 + indentation);
                         editor.mode = .insert;
                     } else editor.mode = .{ .notify = .insert_would_oom };
                 },
@@ -195,13 +212,16 @@ pub fn tick(editor: *Editor, event: Event) error{
                     const indentation =
                         lineIndentation(editor.document.items, editor.cursor.offset);
                     if (editor.document.items.len + 1 + indentation <= editor.document.capacity) {
+                        const len_before = editor.document.items.len;
                         editor.cursor.moveMax(.left, editor.document.items);
                         insert(&editor.document, &editor.cursor, &editor.dirty, "\n") catch
                             unreachable;
                         editor.cursor.move(.up, 1, editor.document.items);
+                        assert(editor.document.items[editor.cursor.offset] == '\n');
                         for (0..indentation) |_|
                             insert(&editor.document, &editor.cursor, &editor.dirty, " ") catch
                                 unreachable;
+                        assert(editor.document.items.len == len_before + 1 + indentation);
                         editor.mode = .insert;
                     } else editor.mode = .{ .notify = .insert_would_oom };
                 },
@@ -256,7 +276,7 @@ pub fn tick(editor: *Editor, event: Event) error{
                 ) catch {
                     editor.mode = .{ .notify = .insert_would_oom };
                 },
-                'z' => editor.centreCursorVertically(),
+                'z' => try editor.centreCursorVertically(),
                 '/' => editor.mode = .{ .search = .initBuffer(editor.prompt_buffer) },
                 'n', 'N' => if (editor.cursor.anchor == null and editor.search.items.len > 0) {
                     const cursor_next = if (c == 'n')
@@ -265,7 +285,13 @@ pub fn tick(editor: *Editor, event: Event) error{
                         findPrev(editor.document.items, editor.cursor.offset, editor.search.items);
                     if (cursor_next) |offset| {
                         editor.cursor.update(editor.document.items, offset, .snap_update);
-                        editor.centreCursorVertically();
+                        assert(editor.cursor.offset == offset);
+                        assert(std.mem.startsWith(
+                            u8,
+                            editor.document.items[offset..],
+                            editor.search.items,
+                        ));
+                        try editor.centreCursorVertically();
                     }
                 },
                 else => {},
@@ -279,7 +305,7 @@ pub fn tick(editor: *Editor, event: Event) error{
                             editor.viewport.row_count / 3,
                             editor.document.items,
                         );
-                        editor.centreCursorVertically();
+                        try editor.centreCursorVertically();
                     },
                     else => {},
                 }
@@ -402,7 +428,7 @@ pub fn tick(editor: *Editor, event: Event) error{
                 const line_number = @max(number, 1) - 1;
                 if (lineHeadFromNumber(editor.document.items, line_number)) |head| {
                     editor.cursor.update(editor.document.items, head, .snap_remain);
-                    editor.centreCursorVertically();
+                    try editor.centreCursorVertically();
                 }
                 editor.mode = .normal;
             } else {
@@ -450,7 +476,11 @@ pub fn tick(editor: *Editor, event: Event) error{
                 editor.search.appendSliceAssumeCapacity(text.items);
                 if (findNext(editor.document.items, editor.cursor.offset, text.items)) |offset| {
                     editor.cursor.update(editor.document.items, offset, .snap_update);
-                    editor.centreCursorVertically();
+                    assert(editor.cursor.offset == offset);
+                    assert(
+                        std.mem.startsWith(u8, editor.document.items[offset..], editor.search.items),
+                    );
+                    try editor.centreCursorVertically();
                 }
                 editor.mode = .normal;
             },
@@ -458,6 +488,23 @@ pub fn tick(editor: *Editor, event: Event) error{
             .resize => unreachable,
         },
     }
+
+    // Expensive checks go here.
+    if (builtin.mode == .debug or editor.is_test) {
+        for (editor.document.items) |c| assert(characterValid(c));
+        for (editor.clipboard.items) |c| assert(characterValid(c));
+        if (editor.mode == .prompt) for (editor.mode.prompt.items) |c| assert(characterValid(c));
+        if (editor.mode == .search) for (editor.mode.search.items) |c| assert(characterValid(c));
+    }
+
+    assert(editor.cursor.offset < editor.document.items.len);
+    if (editor.mode == .insert) assert(editor.cursor.anchor == null);
+    if (editor.cursor.anchor) |anchor| assert(anchor.offset < editor.document.items.len);
+    if (editor.cursor.selection(editor.document.items)) |selection| {
+        assert(selection.head < editor.document.items.len);
+        assert(selection.tail < editor.document.items.len);
+    }
+    if (event == .escape) assert(editor.mode == .normal);
 
     const cursor_position = position(editor.document.items, editor.cursor.offset);
 
@@ -467,12 +514,6 @@ pub fn tick(editor: *Editor, event: Event) error{
         lineSize(editor.document.items, editor.cursor.offset) - 1,
     ));
     assert(cursor_position.line_offset <= editor.cursor.line_offset_snap);
-    // Selection must point into the document.
-    if (editor.cursor.anchor) |anchor| assert(anchor.offset < editor.document.items.len);
-    if (editor.cursor.selection(editor.document.items)) |selection| {
-        assert(selection.head < editor.document.items.len);
-        assert(selection.tail < editor.document.items.len);
-    }
 
     try editor.focus(cursor_position);
     try editor.render(cursor_position);
@@ -488,6 +529,13 @@ fn focus(editor: *Editor, cursor: Position) error{ ViewportTooSmall, ViewportToo
     const col_count_max = editor.col_count_max;
     const line_number = cursor.line_number;
     const line_offset = cursor.line_offset;
+
+    defer {
+        assert(cursor.line_number >= editor.viewport.line_number_start);
+        assert(cursor.line_number <= editor.viewport.lastLine());
+        assert(cursor.line_offset >= editor.viewport.line_offset_start);
+        assert(cursor.line_offset <= editor.viewport.lastOffset());
+    }
 
     // Check viewport dimensions.
     if (row_count < row_count_min) return error.ViewportTooSmall;
@@ -507,12 +555,6 @@ fn focus(editor: *Editor, cursor: Position) error{ ViewportTooSmall, ViewportToo
     } else if (line_offset > last_offset) {
         editor.viewport.line_offset_start += line_offset - last_offset;
     }
-
-    // Make sure cursor is within the viewport's bounds.
-    assert(cursor.line_number >= editor.viewport.line_number_start);
-    assert(cursor.line_number <= editor.viewport.lastLine());
-    assert(cursor.line_offset >= editor.viewport.line_offset_start);
-    assert(cursor.line_offset <= editor.viewport.lastOffset());
 }
 
 fn render(editor: *const Editor, cursor: Position) error{WriteFailed}!void {
@@ -524,6 +566,16 @@ fn render(editor: *const Editor, cursor: Position) error{WriteFailed}!void {
     const line_offset_start = editor.viewport.line_offset_start;
     const document = editor.document.items;
     const file_path = editor.file_path;
+
+    if (editor.is_test or builtin.mode == .debug) {
+        for (document) |c| assert(characterValid(c));
+
+        // The cursor position is passed in because it is O(cursor_offset) to compute. In debug and
+        // test modes, recompute to make sure it's consistent with the cursor offset.
+        const p = position(document, editor.cursor.offset);
+        assert(p.line_number == cursor.line_number);
+        assert(p.line_offset == cursor.line_offset);
+    }
 
     // Begin synchronised update. See
     // https://contour-terminal.org/vt-extensions/synchronized-output.
@@ -556,6 +608,7 @@ fn render(editor: *const Editor, cursor: Position) error{WriteFailed}!void {
             const text_width = col_count - gutter_width;
             const cropped_head = @min(line_head + line_offset_start, line_tail);
             const cropped_tail = @min(line_tail, cropped_head + text_width);
+            assert(cropped_tail - cropped_head <= text_width);
 
             if (line_head == line_tail) {} // empty line
             // Handle selection highlighting.
@@ -685,6 +738,7 @@ pub fn init(args: struct {
     assert(args.buffers.document.len == args.buffers.clipboard.len);
     assert(args.buffers.document.len == args.buffers.scratch.len);
     assert(args.buffers.prompt.len == args.col_count_max - 1); // -1 for the ':' in prompt
+    assert(args.buffers.search.len == args.buffers.prompt.len);
 
     // Read file into scratch buffer before loading into `document`.
     var scratch_writer: std.Io.Writer = .fixed(args.buffers.scratch);
@@ -731,17 +785,25 @@ pub fn init(args: struct {
 /// Do initial render. After this, `tick` renders on every event.
 pub fn start(editor: *Editor) !void {
     const cursor_position = position(editor.document.items, editor.cursor.offset);
-    try editor.focus(cursor_position);
-    editor.centreCursorVertically();
-    try editor.focus(cursor_position); // in case centring widens the gutter
+    try editor.centreCursorVertically();
     try editor.render(cursor_position);
 }
 
-fn centreCursorVertically(editor: *Editor) void {
-    const line_number = lineNumber(editor.document.items, editor.cursor.offset);
+fn centreCursorVertically(editor: *Editor) error{ ViewportTooSmall, ViewportTooLarge }!void {
+    assert(editor.viewport.row_count >= 2);
+
+    const cursor_position = position(editor.document.items, editor.cursor.offset);
+
     const rows_to_middle = editor.viewport.row_count / 2 - 1;
-    if (rows_to_middle < line_number)
-        editor.viewport.line_number_start = line_number - rows_to_middle;
+    if (rows_to_middle < cursor_position.line_number)
+        editor.viewport.line_number_start = cursor_position.line_number - rows_to_middle;
+
+    try editor.focus(cursor_position); // in case centring widens the gutter
+
+    assert(cursor_position.line_number >= editor.viewport.line_number_start);
+    assert(cursor_position.line_number <= editor.viewport.lastLine());
+    assert(cursor_position.line_offset >= editor.viewport.line_offset_start);
+    assert(cursor_position.line_offset <= editor.viewport.lastOffset());
 }
 
 /// Fake formatter for testing. Double all blank lines. Remove all indentation. Fails on a syntax
@@ -973,18 +1035,22 @@ const Viewport = struct {
 
     /// Last line number visible in the viewport.
     fn lastLine(viewport: Viewport) u32 {
-        // The extra -1 is for the status line.
+        assert(viewport.row_count >= 2);
+        // One -1 for count->index and one -1 for the status line.
         return viewport.line_number_start + viewport.row_count - 2;
     }
 
     /// Determine gutter width: enough digits for the greatest visible line number plus one for
     /// padding.
     fn gutterWidth(viewport: Viewport) u8 {
+        assert(viewport.row_count >= 2);
         // Going from count to index: subtract 1.
         const line_number_last = viewport.line_number_start + viewport.row_count - 1;
         // Displayed line numbers indexed from 1, so add 1.
         const line_number_last_width = digitCount(line_number_last + 1);
-        return line_number_last_width + 1; // +1: padding
+        const gw = line_number_last_width + 1; // +1: padding
+        assert(gw < viewport.col_count);
+        return gw;
     }
 };
 
@@ -1010,6 +1076,7 @@ const Cursor = struct {
             .snap_remain => cursor.offset = lineHead(buffer, cursor.offset) +
                 @min(cursor.line_offset_snap, lineSize(buffer, cursor.offset) - 1),
         }
+        assert(cursor.offset < buffer.len);
     }
 
     const Style = enum(u8) {
@@ -1025,13 +1092,23 @@ const Cursor = struct {
     /// go up and down lines the cursor is clamped to the end of each line.
     fn moveMax(cursor: *Cursor, direction: Direction, buffer: []const u8) void {
         switch (direction) {
-            .left => cursor.update(buffer, lineHead(buffer, cursor.offset), .snap_update),
-            .right => {
+            .left => { // line start
+                cursor.update(buffer, lineHead(buffer, cursor.offset), .snap_update);
+                assert(cursor.offset == 0 or buffer[cursor.offset - 1] == '\n');
+            },
+            .right => { // line end
                 cursor.update(buffer, lineTail(buffer, cursor.offset), .snap_update);
                 cursor.line_offset_snap = std.math.maxInt(u32);
+                assert(buffer[cursor.offset] == '\n');
             },
-            .down => cursor.update(buffer, @intCast(buffer.len - 1), .snap_remain), // last line
-            .up => cursor.update(buffer, 0, .snap_remain), // first line
+            .down => { // last line
+                cursor.update(buffer, @intCast(buffer.len - 1), .snap_remain);
+                assert(lineTail(buffer, cursor.offset) == buffer.len - 1);
+            },
+            .up => { // first line
+                cursor.update(buffer, 0, .snap_remain);
+                assert(lineHead(buffer, cursor.offset) == 0);
+            },
         }
     }
 
@@ -1052,7 +1129,7 @@ const Cursor = struct {
         }
     }
 
-    fn selection(cursor: Cursor, document: []const u8) ?struct {
+    const Selection = struct {
         head: u32,
         tail: u32,
 
@@ -1063,14 +1140,22 @@ const Cursor = struct {
         fn slice(s: @This(), buffer: []const u8) []const u8 {
             return buffer[s.head .. s.tail + 1];
         }
-    } {
+    };
+
+    fn selection(cursor: Cursor, document: []const u8) ?Selection {
         if (cursor.anchor) |anchor| {
-            const selection_head = @min(anchor.offset, cursor.offset);
-            const selection_tail = @max(anchor.offset, cursor.offset);
-            return .{
-                .head = if (anchor.lines) lineHead(document, selection_head) else selection_head,
-                .tail = if (anchor.lines) lineTail(document, selection_tail) else selection_tail,
-            };
+            var selection_head = @min(anchor.offset, cursor.offset);
+            var selection_tail = @max(anchor.offset, cursor.offset);
+
+            // If selecting lines, expand selection to start of first line and end of last line.
+            if (anchor.lines) selection_head = lineHead(document, selection_head);
+            if (anchor.lines) selection_tail = lineTail(document, selection_tail);
+
+            assert(selection_head <= selection_tail);
+            if (anchor.lines) assert(selection_head == 0 or document[selection_head - 1] == '\n');
+            if (anchor.lines) assert(document[selection_tail] == '\n');
+
+            return .{ .head = selection_head, .tail = selection_tail };
         } else return null;
     }
 
@@ -1120,13 +1205,15 @@ fn replace(
         break :newline_needed false;
     };
     const size_new = document.items.len - size + text.len + @intFromBool(newline_needed);
-    if (size_new > document.capacity) return error.FileTooLong;
 
+    if (size_new > document.capacity) return error.FileTooLong;
     document.replaceRangeAssumeCapacity(offset, size, text);
     if (newline_needed) document.appendAssumeCapacity('\n');
+    dirty.* = true;
+
     assert(document.items.len == size_new);
     assert(document.last() == '\n');
-    dirty.* = true;
+    assert(std.mem.eql(u8, document.items[offset..][0..text.len], text));
 }
 
 test replace {
@@ -1256,7 +1343,7 @@ fn paste(
 ) error{FileTooLong}!void {
     // Any selection must fit in the clipboard and scratch buffer.
     assert(clipboard.capacity >= document.capacity);
-    assert(scratch_buffer.len >= document.items.len);
+    assert(scratch_buffer.len >= document.capacity);
 
     if (clipboard.items.len == 0) return;
 
@@ -1279,7 +1366,12 @@ fn paste(
         clipboard.clearRetainingCapacity();
         clipboard.appendSliceAssumeCapacity(scratch.items);
         assert(clipboard.items.len == selection.size());
-    } else if (clipboard.last() == '\n') { // line-wise paste
+        assert(cursor.anchor == null);
+        return;
+    }
+
+    const len_before = document.items.len;
+    if (clipboard.last() == '\n') { // line-wise paste
         // Clipboard ends in a newline: treat it as whole lines and paste them below the cursor's
         // line. On the last line the offset is the document size, an insertion after the trailing
         // newline.
@@ -1302,7 +1394,7 @@ fn paste(
         // Cursor on the last pasted byte, same as when pasting over a selection.
         cursor.update(document.items, @intCast(offset + clipboard.items.len - 1), .snap_update);
     }
-    assert(cursor.anchor == null);
+    assert(document.items.len == len_before + clipboard.items.len);
 }
 
 test paste {
@@ -1492,6 +1584,7 @@ fn delete(
 ) void {
     // If it's a selection, snap cursor to head after yank.
     const cursor_offset = cursor.head(document.items);
+    const len_before = document.items.len;
 
     yankInner(document.items, clipboard, cursor.*);
 
@@ -1500,6 +1593,7 @@ fn delete(
     // We're removing at least one byte. Even if the trailing newline has to be added back the
     // document can't grow, so this never returns an error.
     assert(size > 0);
+    // Replacing a selection with nothing is a deletion.
     replace(document, dirty, cursor_offset, size, "") catch unreachable;
     const lines = if (cursor.anchor) |anchor| anchor.lines else false;
     cursor.anchor = null;
@@ -1514,7 +1608,11 @@ fn delete(
             .snap_update,
         );
     } else cursor.update(document.items, cursor_offset, .snap_update);
+
     assert(cursor.offset < document.items.len);
+    assert(clipboard.items.len == size);
+    // The document size is either size less or that plus one if a newline was added.
+    assert(document.items.len == len_before - size or document.items.len == len_before - size + 1);
 }
 
 test delete {
@@ -2353,6 +2451,8 @@ fn load(
     // exactly when the sizes match.
     assert(document.items.len >= file_size);
     dirty.* = document.items.len != file_size;
+
+    for (document.items) |c| assert(characterValid(c));
 }
 
 test load {
@@ -2426,7 +2526,10 @@ fn findNext(buffer: []const u8, offset: u32, needle: []const u8) ?u32 {
     assert(needle.len > 0);
     const result = std.mem.findPos(u8, buffer, offset + 1, needle) orelse
         std.mem.find(u8, buffer[0..@min(offset + needle.len, buffer.len)], needle); // look behind
-    return if (result) |r| @intCast(r) else null;
+    if (result) |r| {
+        assert(std.mem.eql(u8, buffer[r..][0..needle.len], needle));
+        return @intCast(r);
+    } else return null;
 }
 
 test findNext {
@@ -2476,6 +2579,11 @@ fn offsetFromPosition(buffer: []const u8, line_number: u32, line_offset: u32) ?u
     // Line offset must land within the current line.
     offset += line_offset;
     if (offset > line_tail or offset >= buffer.len) return null;
+    { // expensive (O(offset)), ok because this is only called by `Editor.init`
+        const p = position(buffer, offset);
+        assert(p.line_number == line_number);
+        assert(p.line_offset == line_offset);
+    }
     return offset;
 }
 
@@ -2493,7 +2601,7 @@ fn lineIndentation(buffer: []const u8, offset: u32) u32 {
     assert(offset < buffer.len);
     const line_head = lineHead(buffer, offset);
     var i = line_head;
-    while (buffer[i] == ' ') i += 1;
+    while (i < buffer.len and buffer[i] == ' ') i += 1;
     return i - line_head;
 }
 
@@ -2503,6 +2611,10 @@ test lineIndentation {
     try std.testing.expectEqual(2, lineIndentation("  badabop\n boom \npow", 9));
     try std.testing.expectEqual(1, lineIndentation("  badabop\n boom \npow", 10));
     try std.testing.expectEqual(0, lineIndentation("  badabop\n boom \npow", 17));
+    try std.testing.expectEqual(0, lineIndentation("\n   ", 0));
+    try std.testing.expectEqual(3, lineIndentation("\n   ", 1));
+    try std.testing.expectEqual(3, lineIndentation("\n   ", 2));
+    try std.testing.expectEqual(3, lineIndentation("\n   ", 3));
 }
 
 fn lineHeadFromNumber(buffer: []const u8, line_number: u32) ?u32 {
@@ -2545,6 +2657,7 @@ test lineOffset {
 }
 
 fn lineNumber(buffer: []const u8, offset: u32) u32 {
+    assert(offset < buffer.len);
     return @intCast(std.mem.countScalar(u8, buffer[0..offset], '\n'));
 }
 
@@ -2558,7 +2671,11 @@ test lineNumber {
 
 fn lineHead(buffer: []const u8, offset: u32) u32 {
     assert(offset < buffer.len);
-    return @intCast(if (std.mem.findScalarLast(u8, buffer[0..offset], '\n')) |i| i + 1 else 0);
+    const head: u32 =
+        @intCast(if (std.mem.findScalarLast(u8, buffer[0..offset], '\n')) |i| i + 1 else 0);
+    assert(head <= offset);
+    assert(head == 0 or buffer[head - 1] == '\n');
+    return head;
 }
 
 test lineHead {
@@ -2571,7 +2688,12 @@ test lineHead {
 
 fn lineTail(buffer: []const u8, offset: u32) u32 {
     assert(offset < buffer.len);
-    return @intCast(if (std.mem.findScalarPos(u8, buffer, offset, '\n')) |i| i else buffer.len - 1);
+    const tail: u32 =
+        @intCast(if (std.mem.findScalarPos(u8, buffer, offset, '\n')) |i| i else buffer.len - 1);
+    assert(tail >= offset);
+    assert(tail < buffer.len);
+    assert(tail == buffer.len - 1 or buffer[tail] == '\n');
+    return tail;
 }
 
 test lineTail {
@@ -2655,6 +2777,7 @@ test moveLineDown {
 }
 
 fn characterKind(c: u8) enum { whitespace, symbol, alphanumeric } {
+    assert(characterValid(c));
     return switch (c) {
         '\n' => .whitespace,
         0x20...0x7E => switch (c) { // printable ASCII range
@@ -2680,6 +2803,8 @@ fn wordTailNext(buffer: []const u8, offset: u32) u32 {
     if (i == buffer.len) return i - 1;
     const kind = characterKind(buffer[i]);
     while (i + 1 < buffer.len and characterKind(buffer[i + 1]) == kind) i += 1;
+    assert(offset == buffer.len - 1 or i > offset);
+    assert(i == buffer.len - 1 or characterKind(buffer[i]) != .whitespace);
     return i;
 }
 
@@ -2763,7 +2888,9 @@ fn wordHeadNext(buffer: []const u8, offset: u32) u32 {
     var i: u32 = offset;
     while (i < buffer.len and characterKind(buffer[i]) == kind) i += 1; // go past word
     while (i < buffer.len and characterKind(buffer[i]) == .whitespace) i += 1; // go past whitespace
-    return @min(i, @as(u32, @intCast(buffer.len - 1)));
+    i = @min(i, @as(u32, @intCast(buffer.len - 1)));
+    assert(offset == buffer.len - 1 or i > offset);
+    return i;
 }
 
 test wordHeadNext {
@@ -2780,7 +2907,9 @@ fn tokenHeadNext(buffer: []const u8, offset: u32) u32 {
     var i: u32 = offset;
     while (i < buffer.len and characterKind(buffer[i]) != .whitespace) i += 1; // go past token
     while (i < buffer.len and characterKind(buffer[i]) == .whitespace) i += 1; // go past whitespace
-    return @min(i, @as(u32, @intCast(buffer.len - 1)));
+    i = @min(i, @as(u32, @intCast(buffer.len - 1)));
+    assert(offset == buffer.len - 1 or i > offset);
+    return i;
 }
 
 test tokenHeadNext {
@@ -2794,6 +2923,7 @@ test tokenHeadNext {
 
 // This trick gets us the number of digits in a positive number: log_10(x) + 1.
 fn digitCount(number: u32) u8 {
+    assert(number > 0);
     return std.math.log10_int(number) + 1;
 }
 
@@ -2869,9 +2999,6 @@ pub fn fuzzEditor(ctx: *EditorFuzzContext, smith: *std.testing.Smith) !void {
     try editor.start();
 
     while (!smith.eos()) {
-        const input_ascii_weights: []const std.testing.Smith.Weight =
-            &.{.rangeAtMost(u8, 0x20, 0x7E, 1)};
-
         const event: Event = switch (smith.value(std.meta.Tag(Event))) {
             .resize => .{
                 .resize = .{
@@ -2879,10 +3006,13 @@ pub fn fuzzEditor(ctx: *EditorFuzzContext, smith: *std.testing.Smith) !void {
                     .col_count = smith.valueRangeLessThan(u32, col_count_min, col_count_max),
                 },
             },
-            .ascii => .{ .ascii = smith.valueWeighted(u8, input_ascii_weights) },
+            .ascii => .{ .ascii = smith.valueWeighted(u8, &.{.rangeAtMost(u8, 0x20, 0x7E, 1)}) },
             .chord => .{
                 .chord = .{
-                    .ascii = smith.valueWeighted(u8, input_ascii_weights),
+                    .ascii = smith.valueWeighted(u8, &.{
+                        .rangeLessThan(u8, 0x20, 'A', 1),
+                        .rangeAtMost(u8, 'Z' + 1, 0x7E, 1),
+                    }),
                     .modifiers = smith.value(Modifiers),
                 },
             },
@@ -2896,6 +3026,11 @@ pub fn fuzzEditor(ctx: *EditorFuzzContext, smith: *std.testing.Smith) !void {
             assert(event == .enter or event.ascii == 'y' or event.ascii == 'n');
             return;
         }
+
+        // TODO: Check output.
+        // - col < col_count
+        // - row < row_count
+        // - row_count - 1 rows
     }
 }
 
