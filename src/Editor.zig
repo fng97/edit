@@ -1069,7 +1069,8 @@ const Cursor = struct {
         kind: enum { snap_update, snap_remain },
     ) void {
         assert(buffer.len > 0);
-        cursor.offset = @min(offset, buffer.len - 1);
+        assert(offset < buffer.len);
+        cursor.offset = offset;
         switch (kind) {
             .snap_update => cursor.line_offset_snap = lineOffset(buffer, cursor.offset),
             // Remain snapped. Make sure offset is on snap OR line end.
@@ -1114,8 +1115,10 @@ const Cursor = struct {
 
     fn move(cursor: *Cursor, direction: Direction, count: u32, buffer: []const u8) void {
         switch (direction) {
-            .left => cursor.update(buffer, cursor.offset -| count, .snap_update),
-            .right => cursor.update(buffer, cursor.offset +| count, .snap_update),
+            .left => cursor.update(buffer, cursor.offset -| count, .snap_update), // saturates at 0
+            .right => { // clamps at end of file
+                cursor.update(buffer, @min(cursor.offset +| count, buffer.len - 1), .snap_update);
+            },
             .up => cursor.update(buffer, moveLineUp(buffer, .{
                 .offset = cursor.offset,
                 .count = count,
@@ -1271,7 +1274,7 @@ fn insert(
     assert(cursor.offset < document.items.len);
     const offset = cursor.offset;
     try replace(document, dirty, cursor.offset, 0, text);
-    cursor.move(.right, @intCast(text.len), document.items);
+    cursor.update(document.items, offset + @as(u32, @intCast(text.len)), .snap_update);
     assert(cursor.offset == offset + text.len);
 }
 
@@ -1583,7 +1586,7 @@ fn delete(
     dirty: *bool,
 ) void {
     // If it's a selection, snap cursor to head after yank.
-    const cursor_offset = cursor.head(document.items);
+    var cursor_offset = cursor.head(document.items);
     const len_before = document.items.len;
 
     yankInner(document.items, clipboard, cursor.*);
@@ -1598,10 +1601,13 @@ fn delete(
     const lines = if (cursor.anchor) |anchor| anchor.lines else false;
     cursor.anchor = null;
 
+    // Deletions can leave the cursor one off the end. Clamp it to the index before.
+    assert(cursor_offset <= document.items.len);
+    cursor_offset = @min(cursor_offset, document.items.len - 1);
+
     if (lines) {
-        // Deleting the last lines leaves the head past the end of the document, so clamp it onto
-        // the line above. Either way, land after the indentation of the line now at the cursor.
-        const line_head = lineHead(document.items, @min(cursor_offset, document.items.len - 1));
+        // Land after the indentation of the line now at the head.
+        const line_head = lineHead(document.items, cursor_offset);
         cursor.update(
             document.items,
             line_head + lineIndentation(document.items, line_head),
@@ -1714,6 +1720,29 @@ test delete {
     try std.testing.expectEqualStrings(document_original, clipboard.items);
     try std.testing.expectEqualStrings("\n", document.items);
     try std.testing.expectEqual(0, cursor.offset);
+
+    // A char-wise deletion from a line head to the end of the document leaves the head one past
+    // the new end. The cursor steps back onto the new trailing newline.
+    document.clearRetainingCapacity();
+    document.appendSliceAssumeCapacity(document_original); // refill document
+    cursor = .{
+        .offset = @intCast(document.items.len - 1),
+        .anchor = .{ .offset = 14, .lines = false },
+        .line_offset_snap = 0,
+    };
+    delete(&document, &clipboard, &cursor, &dirty);
+    try std.testing.expectEqualStrings(document_original[14..], clipboard.items);
+    try std.testing.expectEqualStrings("Hello, world!\n", document.items);
+    try std.testing.expectEqual(13, cursor.offset);
+    try std.testing.expectEqual(13, cursor.line_offset_snap);
+
+    // Same with a single byte: deleting the newline of an empty last line.
+    document.clearRetainingCapacity();
+    document.appendSliceAssumeCapacity("a\n\n");
+    cursor = .{ .offset = 2, .anchor = null, .line_offset_snap = 0 };
+    delete(&document, &clipboard, &cursor, &dirty);
+    try std.testing.expectEqualStrings("a\n", document.items);
+    try std.testing.expectEqual(1, cursor.offset);
 }
 
 fn yankInner(document: []const u8, clipboard: *std.ArrayList(u8), cursor: Cursor) void {
