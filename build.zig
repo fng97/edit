@@ -8,6 +8,11 @@ pub fn build(b: *std.Build) void {
 
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const filters = b.option(
+        []const []const u8,
+        "test-filter",
+        "Filter tests by substring",
+    ) orelse &.{};
 
     const mod = b.createModule(.{
         .root_source_file = b.path("src/Editor.zig"),
@@ -18,7 +23,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(blk: {
         const run = b.addRunArtifact(b.addTest(.{
             .root_module = mod,
-            // .use_llvm = true, // when using debugger
+            .filters = filters,
         }));
         break :blk &run.step;
     });
