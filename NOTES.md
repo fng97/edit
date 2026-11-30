@@ -7,8 +7,12 @@
 
 ## TODO
 
-- Add `{`, `}`, `_`, and `%` motions.
+- Add lower/uppercase toggling.
+- Add `{`, `}`, and `_` motions.
+- Add `%` motion.
 - Add `*` motion.
+- Add grid writer that renders output so we can check things like cursor
+  position, scroll (printed too many lines), etc.
 - Add mouse scroll.
 - Yank, cut, and paste using system clipboard: `CSI ? 2004 h`, `CSI ? 2004 l`,
   `CSI 200 ~`, and `CSI 201 ~`.
@@ -17,12 +21,20 @@
 - Add smart case search (`std.ascii.findIgnoreCasePos`), custom one for reverse
   search.
 - Undo. Use a ring buffer for fixed-size, overwriting oldest entries.
+  - Sketch out implementation, then compare with Vim, Helix, Flow.
+  - Diff for formatting changes?
+
+- Allow tabs (without converting to spaces). Have to update all text functions
+  to be aware that size != cols.
 - Detect external changes to file.
 - Basic find and replace.
-- Can command prompt use scratch buffer and just limit on viewport width?
-- Display symbol for newlines.
-- Newlines should be included when highlighting. I think it's related to the
-  above. Can't highlight a blank cell.
+- Add an abstraction for editing (e.g. prompt should behave the same as insert
+  mode).
+  - Can command prompt use scratch buffer and just limit on viewport width?
+  - Add keybinds (e.g. CTRL+W to delete word).
+- Newlines should be included when highlighting. Highlighting doesn't work on a
+  blank cell so print a space for newlines.
+- Add timing instrumentation. Is 2ms max reasonable per-tick?
 - Add tests for every error path.
 - Add visual fuzzing repro replay tool.
 - Add hard wrapping functionality (e.g. for git message formatting).
@@ -34,15 +46,11 @@
 - Regex find and replace.
 - Word motion improvements: Remove '_' from `alphanumeric`. Make it recognise
   camelCase?
-- Go through all functions and try think of more invariants. Aim for at least
-  two assertions per function.
 - Bring back weighting strategies. Swarm the strategies themselves. Make the
   file look like a file. Same for file name.
-- Support mouse scroll.
-- Insert mode terminal-like keybinds (e.g. CTRL+W to delete word).
-- Add custom in-process fuzzer.
+- Add custom in-process fuzzer. Use normal tests that do short runs then use a
+  fuzz filter for longer runs like benchmarks?
 - Add AFL++ fuzzer.
-- Add timing instrumentation. Is 2ms max reasonable per-tick?
 - Regression replay tests: Add capture mode that records the following so that
   we can replay through the editor and assert we get the same file at the end.
   - raw stdin bytes
