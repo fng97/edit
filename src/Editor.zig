@@ -2994,19 +2994,19 @@ pub fn fuzzEditor(ctx: *EditorFuzzContext, smith: *std.testing.Smith) !void {
     const col_count_max = EditorFuzzContext.col_count_max;
 
     // Generate editor state.
-    const file_size = smith.sliceWeightedBytes(&ctx.file_buffer, &.{
+    const file_size = smith.valueRangeLessThan(u32, 1, ctx.file_buffer.len);
+    const file = ctx.file_buffer[0..file_size];
+    smith.bytesWeighted(&ctx.file_buffer, &.{
         .value(u8, '\n', 1),
         .rangeAtMost(u8, 0x20, 0x7E, 1),
     });
-    const file = ctx.file_buffer[0..file_size];
-    if (file.len != 0 and file[file.len - 1] != '\n') file[file.len - 1] = '\n';
+    if (file[file.len - 1] != '\n') file[file.len - 1] = '\n';
     const file_path_size = smith.slice(&ctx.file_path_buffer);
     const file_path = ctx.file_path_buffer[0..file_path_size];
     const row_count = smith.valueRangeAtMost(u32, row_count_min, row_count_max);
     const col_count = smith.valueRangeAtMost(u32, col_count_min, col_count_max);
-    const line_count: u32 = @intCast(std.mem.countScalar(u8, file, '\n') + 1);
-    const cursor_line_number = smith.valueRangeLessThan(u32, 0, line_count);
-    const cursor_line_offset = smith.valueRangeLessThan(u32, 0, col_count_max);
+    const cursor_offset = smith.valueRangeLessThan(u32, 0, file_size);
+    const cursor_position = position(file, cursor_offset);
 
     var discarding_writer: std.Io.Writer.Discarding = .init(&.{});
     var file_reader: std.Io.Reader = .fixed(file);
@@ -3020,8 +3020,8 @@ pub fn fuzzEditor(ctx: *EditorFuzzContext, smith: *std.testing.Smith) !void {
         .row_count = row_count,
         .col_count_max = col_count_max,
         .row_count_max = row_count_max,
-        .cursor_line_number = cursor_line_number,
-        .cursor_line_offset = cursor_line_offset,
+        .cursor_line_number = cursor_position.line_number,
+        .cursor_line_offset = cursor_position.line_offset,
         .is_test = true,
     });
 
