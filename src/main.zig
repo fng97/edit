@@ -41,7 +41,7 @@ pub fn main(init: std.process.Init) !void {
     while (args_iterator.next()) |arg| {
         // Option to open editor with cursor at the given Position (indexed from one).
         if (std.mem.startsWith(u8, arg, "--goto=")) {
-            const colon_index = std.mem.indexOfScalar(u8, arg, ':').?;
+            const colon_index = std.mem.findScalar(u8, arg, ':').?;
             cursor_line_number = try std.fmt.parseInt(u32, arg["--goto=".len..colon_index], 10);
             cursor_line_offset = try std.fmt.parseInt(u32, arg[colon_index + 1 ..], 10);
         } else std.debug.panic("argument not recognised: {s}", .{arg});
@@ -140,7 +140,9 @@ fn restoreTerminalOnCrash() void {
     if (termios_original) |t| {
         termios_original = null; // so we only do this once
         var threaded: std.Io.Threaded = .init_single_threaded;
+        // ziglint-ignore: Z026
         std.Io.File.stdout().writeStreamingAll(threaded.io(), terminal_deinit) catch {};
+        // ziglint-ignore: Z026
         std.posix.tcsetattr(std.Io.File.stdin().handle, .FLUSH, t) catch {}; // restore termios
     }
 }
@@ -167,7 +169,7 @@ pub const debug = struct {
 // is blocked until the handler returns, by which point the default action has been reinstated.
 fn handleTerminationSignal(sig: std.posix.SIG) callconv(.c) void {
     restoreTerminalOnCrash();
-    std.posix.raise(sig) catch {};
+    std.posix.raise(sig) catch {}; // ziglint-ignore: Z026
 }
 
 var log_writer: ?*std.Io.Writer = null;

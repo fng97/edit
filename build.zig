@@ -1,4 +1,5 @@
 const std = @import("std");
+const ziglint = @import("ziglint");
 
 pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run the app");
@@ -14,6 +15,8 @@ pub fn build(b: *std.Build) void {
         "Filter tests by substring",
     ) orelse &.{};
 
+    const ziglint_dep = b.dependency("ziglint", .{ .optimize = .ReleaseFast });
+
     const mod = b.createModule(.{
         .root_source_file = b.path("src/Editor.zig"),
         .target = target,
@@ -27,6 +30,8 @@ pub fn build(b: *std.Build) void {
         }));
         break :blk &run.step;
     });
+
+    test_step.dependOn(ziglint.addLint(b, ziglint_dep, b.pathList(&.{ "src", "build.zig" })));
 
     run_step.dependOn(blk: {
         const main = b.addExecutable(.{

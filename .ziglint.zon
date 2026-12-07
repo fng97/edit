@@ -1,0 +1,11 @@
+.{
+    .paths = .{ "src", "build.zig" },
+    .rules = .{
+        .Z002 = .{ .enabled = false },
+        .Z003 = .{ .enabled = false },
+        .Z012 = .{ .enabled = false },
+        .Z015 = .{ .enabled = false },
+        .Z017 = .{ .enabled = false },
+        .Z024 = .{ .max_length = 100 },
+    },
+}

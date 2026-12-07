@@ -1,6 +1,12 @@
 .{
     .name = .edit,
     .version = "0.0.0",
+    .dependencies = .{
+        .ziglint = .{
+            .url = "git+https://github.com/fng97/ziglint#c7549e85bfe520057e67def85e77d3015e25be34",
+            .hash = "ziglint-0.9.0-t0bwL4MiCQDU3_4Q5zQweRG64s0KZcyCLJYOfTkJ-LbV",
+        },
+    },
     .minimum_zig_version = "0.17.1",
     .paths = .{""},
     .fingerprint = 0x8135de1afd6a8cb4,

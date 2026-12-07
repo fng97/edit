@@ -477,9 +477,11 @@ pub fn tick(editor: *Editor, event: Event) error{
                 if (findNext(editor.document.items, editor.cursor.offset, text.items)) |offset| {
                     editor.cursor.update(editor.document.items, offset, .snap_update);
                     assert(editor.cursor.offset == offset);
-                    assert(
-                        std.mem.startsWith(u8, editor.document.items[offset..], editor.search.items),
-                    );
+                    assert(std.mem.startsWith(
+                        u8,
+                        editor.document.items[offset..],
+                        editor.search.items,
+                    ));
                     try editor.centreCursorVertically();
                 }
                 editor.mode = .normal;
@@ -969,7 +971,7 @@ fn formatDocument(
                 @".zig",
                 @".zon",
             },
-            std.fs.path.extension(file_path),
+            std.Io.Dir.path.extension(file_path),
         ) orelse return error.FormatterNotConfigured;
 
         break :blk try runFormatter(io, switch (extension) {
@@ -1136,11 +1138,11 @@ const Cursor = struct {
         head: u32,
         tail: u32,
 
-        fn size(s: @This()) u32 {
+        fn size(s: Selection) u32 {
             return s.tail - s.head + 1; // +1: offset -> size
         }
 
-        fn slice(s: @This(), buffer: []const u8) []const u8 {
+        fn slice(s: Selection, buffer: []const u8) []const u8 {
             return buffer[s.head .. s.tail + 1];
         }
     };
@@ -1869,8 +1871,8 @@ pub const Event = union(enum) {
                                     'A'...'Z' => return null, // discard
                                     else => c,
                                 }),
-                                // Modifiers may not be present. It defaults to 1 (no modifiers). For
-                                // now ignore events without them.
+                                // Modifiers may not be present. It defaults to 1 (no
+                                // modifiers). For now ignore events without them.
                                 .modifiers = Modifiers.decode(
                                     if (1 < csi.params.len) csi.params[1] else return null,
                                 ) orelse return null,
@@ -1879,8 +1881,8 @@ pub const Event = union(enum) {
                         else => return null,
                     },
                     't' => switch (first) {
-                        // Resize: CSI 48 ; height_chars ; width_chars ; height_pix ; width_pix t. See
-                        // https://gist.github.com/rockorager/e695fb2924d36b2bcf1fff4a3704bd83.
+                        // Resize: CSI 48 ; height_chars ; width_chars ; height_pix ; width_pix t.
+                        // See https://gist.github.com/rockorager/e695fb2924d36b2bcf1fff4a3704bd83.
                         48 => return .{
                             .resize = .{
                                 .row_count = if (1 < csi.params.len) csi.params[1] else return null,
@@ -2015,7 +2017,8 @@ pub const Parser = struct {
                     },
                     .escape_ignore => switch (byte) {
                         0x00...0x1F, 0x7F...0xFF => unreachable,
-                        0x20...0x2F => continue :state .escape_ignore, // ignore until end of sequence
+                        // Ignore until end of sequence.
+                        0x20...0x2F => continue :state .escape_ignore,
                         0x30...0x7E => continue :state .ground, // final byte
                     },
                     // All strings are terminated by BEL or ESC \. ESC is handled by anywhere.
@@ -2072,10 +2075,12 @@ pub const Parser = struct {
                         },
                         ':' => continue :state .csi_ignore, // not valid
                         ';' => {
-                            params.appendBounded(0) catch continue :state .csi_ignore; // drop if too long
+                            // Drop if too long.
+                            params.appendBounded(0) catch continue :state .csi_ignore;
                             continue :state .csi_param;
                         },
-                        0x3C...0x3F => continue :state .csi_ignore, // private only valid as first byte
+                        // Private only valid as first byte.
+                        0x3C...0x3F => continue :state .csi_ignore,
                         0x40...0x7E => return .{ // final byte
                             .csi_dispatch = .{
                                 .private_marker = private,
@@ -2089,7 +2094,8 @@ pub const Parser = struct {
                         0x00...0x1F, 0x7F...0xFF => unreachable,
                         0x20...0x2F => { // second intermediate
                             assert(intermediates.len != 0);
-                            if (intermediates.len > 1) continue :state .csi_ignore; // max of 2 intermediates
+                            // Max of 2 intermediates.
+                            if (intermediates.len > 1) continue :state .csi_ignore;
                             parser.intermediate_buffer[1] = byte;
                             intermediates = parser.intermediate_buffer[0..2];
                             continue :state .csi_intermediate; // next byte should be final
@@ -2108,7 +2114,8 @@ pub const Parser = struct {
                     },
                     .csi_ignore => switch (byte) {
                         0x00...0x1F, 0x7F...0xFF => unreachable,
-                        0x40...0x7E => continue :state .ground, // final byte (different from .escape_ignore)
+                        // Final byte (different from .escape_ignore).
+                        0x40...0x7E => continue :state .ground,
                         0x20...0x3F => continue :state .csi_ignore, // ignore until end of sequence
                     },
                 }
@@ -2226,7 +2233,10 @@ test "parser: csi params" {
     });
     // 16 params is the max.
     try expectActions("\x1b[1;2;3;4;5;6;7;8;9;10;11;12;13;14;15;16m", &.{
-        testCsi(.{ .params = &.{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 }, .final = 'm' }),
+        testCsi(.{
+            .params = &.{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 },
+            .final = 'm',
+        }),
     });
     // DEL and bytes >= 0x80 are ignored.
     try expectActions("\x1b[1\x7f\x80\xff2u", &.{testCsi(.{ .params = &.{12}, .final = 'u' })});
@@ -2235,12 +2245,20 @@ test "parser: csi params" {
 }
 
 test "parser: csi private markers and intermediates" {
-    try expectActions("\x1b[?2048h", &.{testCsi(.{ .private_marker = '?', .params = &.{2048}, .final = 'h' })});
-    try expectActions("\x1b[>1u", &.{testCsi(.{ .private_marker = '>', .params = &.{1}, .final = 'u' })});
+    try expectActions("\x1b[?2048h", &.{
+        testCsi(.{ .private_marker = '?', .params = &.{2048}, .final = 'h' }),
+    });
+    try expectActions("\x1b[>1u", &.{
+        testCsi(.{ .private_marker = '>', .params = &.{1}, .final = 'u' }),
+    });
     try expectActions("\x1b[<u", &.{testCsi(.{ .private_marker = '<', .final = 'u' })});
-    try expectActions("\x1b[1;2$x", &.{testCsi(.{ .params = &.{ 1, 2 }, .intermediates = "$", .final = 'x' })});
+    try expectActions("\x1b[1;2$x", &.{
+        testCsi(.{ .params = &.{ 1, 2 }, .intermediates = "$", .final = 'x' }),
+    });
     // Set cursor style (DECSCUSR), as the editor sends.
-    try expectActions("\x1b[2 q", &.{testCsi(.{ .params = &.{2}, .intermediates = " ", .final = 'q' })});
+    try expectActions("\x1b[2 q", &.{
+        testCsi(.{ .params = &.{2}, .intermediates = " ", .final = 'q' }),
+    });
     try expectActions("\x1b[ !x", &.{testCsi(.{ .intermediates = " !", .final = 'x' })});
     try expectActions("\x1b[?1$p", &.{
         testCsi(.{ .private_marker = '?', .params = &.{1}, .intermediates = "$", .final = 'p' }),
@@ -2292,7 +2310,9 @@ test "parser: C0 controls within sequences are ignored" {
     try expectActions("\x1b\rc", &.{testEsc(.{ .final = 'c' })});
     try expectActions("\x1b(\rB", &.{testEsc(.{ .intermediates = "(", .final = 'B' })});
     try expectActions("\x1b[1\r0m", &.{testCsi(.{ .params = &.{10}, .final = 'm' })});
-    try expectActions("\x1b[1;2$\rx", &.{testCsi(.{ .params = &.{ 1, 2 }, .intermediates = "$", .final = 'x' })});
+    try expectActions("\x1b[1;2$\rx", &.{
+        testCsi(.{ .params = &.{ 1, 2 }, .intermediates = "$", .final = 'x' }),
+    });
     try expectActions("\x1b[1?\r2ux", &.{.{ .print = 'x' }});
 }
 
@@ -2339,14 +2359,18 @@ test "event: decode keys" {
         .enter,
     });
     try expectEvents("\x1b[27u", &.{.escape});
-    try expectEvents("\x1b[109;5u", &.{.{ .chord = .{ .ascii = 'm', .modifiers = .{ .ctrl = true } } }});
+    try expectEvents("\x1b[109;5u", &.{
+        .{ .chord = .{ .ascii = 'm', .modifiers = .{ .ctrl = true } } },
+    });
     try expectEvents("\x1b[97;7u", &.{
         .{ .chord = .{ .ascii = 'a', .modifiers = .{ .alt = true, .ctrl = true } } },
     });
 }
 
 test "event: decode resize" {
-    try expectEvents("\x1b[48;24;80;480;800t", &.{.{ .resize = .{ .row_count = 24, .col_count = 80 } }});
+    try expectEvents("\x1b[48;24;80;480;800t", &.{
+        .{ .resize = .{ .row_count = 24, .col_count = 80 } },
+    });
 }
 
 test "event: decode skips unsupported sequences" {
@@ -2395,14 +2419,17 @@ fn fuzzParser(ctx: *ParserFuzzContext, smith: *std.testing.Smith) !void {
             .execute => |byte| try std.testing.expect(byte <= 0x1F or byte == 0x7F),
             .esc_dispatch => |esc| {
                 try std.testing.expect(esc.intermediates.len <= 2);
-                for (esc.intermediates) |byte| try std.testing.expect(byte >= 0x20 and byte <= 0x2F);
+                for (esc.intermediates) |byte|
+                    try std.testing.expect(byte >= 0x20 and byte <= 0x2F);
                 try std.testing.expect(esc.final >= 0x30 and esc.final <= 0x7E);
             },
             .csi_dispatch => |csi| {
-                if (csi.private_marker) |marker| try std.testing.expect(marker >= 0x3C and marker <= 0x3F);
+                if (csi.private_marker) |marker|
+                    try std.testing.expect(marker >= 0x3C and marker <= 0x3F);
                 try std.testing.expect(csi.params.len <= 16);
                 try std.testing.expect(csi.intermediates.len <= 2);
-                for (csi.intermediates) |byte| try std.testing.expect(byte >= 0x20 and byte <= 0x2F);
+                for (csi.intermediates) |byte|
+                    try std.testing.expect(byte >= 0x20 and byte <= 0x2F);
                 try std.testing.expect(csi.final >= 0x40 and csi.final <= 0x7E);
             },
         }
@@ -2445,9 +2472,9 @@ fn documentValid(document: []const u8) bool {
 
 /// Build a valid document from the raw file bytes in `scratch_buffer[0..file_size]`. A valid
 /// document is not empty, contains only newlines and printable ASCII, and ends in a newline. To get
-/// there we expand tabs to eight spaces, add a missing trailing newline, and turn an empty file into
-/// a single newline. Any of those mean the document no longer matches the file on disk so we mark
-/// it dirty.
+/// there we expand tabs to eight spaces, add a missing trailing newline, and turn an empty file
+/// into a single newline. Any of those mean the document no longer matches the file on disk so we
+/// mark it dirty.
 fn load(
     document: *std.ArrayList(u8),
     dirty: *bool,
