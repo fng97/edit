@@ -2580,10 +2580,21 @@ fn findNext(buffer: []const u8, offset: u32, needle: []const u8) ?u32 {
     assert(offset < buffer.len);
     assert(buffer.len > 0);
     assert(needle.len > 0);
-    const result = std.mem.findPos(u8, buffer, offset + 1, needle) orelse
-        std.mem.find(u8, buffer[0..@min(offset + needle.len, buffer.len)], needle); // look behind
+    const behind = buffer[0..@min(offset + needle.len, buffer.len)];
+    const ignore_case = for (needle) |c| {
+        if (std.ascii.isUpper(c)) break false;
+    } else true;
+    const result = if (ignore_case)
+        std.ascii.findIgnoreCasePos(buffer, offset + 1, needle) orelse
+            std.ascii.findIgnoreCase(behind, needle)
+    else
+        std.mem.findPos(u8, buffer, offset + 1, needle) orelse std.mem.find(u8, behind, needle);
     if (result) |r| {
-        assert(std.mem.eql(u8, buffer[r..][0..needle.len], needle));
+        const candidate = buffer[r..][0..needle.len];
+        assert(if (ignore_case)
+            std.ascii.eqlIgnoreCase(candidate, needle)
+        else
+            std.mem.eql(u8, candidate, needle));
         return @intCast(r);
     } else return null;
 }
@@ -2597,6 +2608,9 @@ test findNext {
     try std.testing.expectEqual(0, findNext("haha", 3, "ha"));
     try std.testing.expectEqual(1, findNext("haha", 2, "aha"));
     try std.testing.expectEqual(null, findNext("haha", 0, "*"));
+    try std.testing.expectEqual(2, findNext("HaHa", 0, "ha"));
+    try std.testing.expectEqual(2, findNext("hAHa", 0, "Ha"));
+    try std.testing.expectEqual(null, findNext("haha", 0, "Ha"));
 }
 
 /// Find the previous occurrence of the needle in the buffer with wrapping. Search backwards from
@@ -2606,10 +2620,20 @@ fn findPrev(buffer: []const u8, offset: u32, needle: []const u8) ?u32 {
     assert(offset < buffer.len);
     assert(buffer.len > 0);
     assert(needle.len > 0);
-    const result =
-        std.mem.findLast(u8, buffer[0..@min(offset + needle.len - 1, buffer.len)], needle) orelse
-        std.mem.findLast(u8, buffer, needle);
-    return if (result) |r| @intCast(r) else null;
+    const ignore_case = for (needle) |c| {
+        if (std.ascii.isUpper(c)) break false;
+    } else true;
+    for (1..buffer.len + 1) |k| {
+        const i = (offset + buffer.len - k) % buffer.len;
+        if (i + needle.len > buffer.len) continue;
+        const candidate = buffer[i..][0..needle.len];
+        const match = if (ignore_case)
+            std.ascii.eqlIgnoreCase(candidate, needle)
+        else
+            std.mem.eql(u8, candidate, needle);
+        if (match) return @intCast(i);
+    }
+    return null;
 }
 
 test findPrev {
@@ -2620,6 +2644,11 @@ test findPrev {
     try std.testing.expectEqual(0, findPrev("haha", 2, "ha"));
     try std.testing.expectEqual(2, findPrev("haha", 3, "ha"));
     try std.testing.expectEqual(1, findPrev("haha", 2, "aha"));
+    try std.testing.expectEqual(null, findPrev("haha", 0, "*"));
+    try std.testing.expectEqual(2, findPrev("HaHa", 0, "ha"));
+    try std.testing.expectEqual(0, findPrev("HahA", 2, "ha"));
+    try std.testing.expectEqual(0, findPrev("HahA", 0, "Ha"));
+    try std.testing.expectEqual(null, findPrev("haha", 0, "Ha"));
 }
 
 fn offsetFromPosition(buffer: []const u8, line_number: u32, line_offset: u32) ?u32 {
