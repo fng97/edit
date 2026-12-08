@@ -3,8 +3,8 @@
     .version = "0.0.0",
     .dependencies = .{
         .ziglint = .{
-            .url = "git+https://github.com/fng97/ziglint#c7549e85bfe520057e67def85e77d3015e25be34",
-            .hash = "ziglint-0.9.0-t0bwL4MiCQDU3_4Q5zQweRG64s0KZcyCLJYOfTkJ-LbV",
+            .url = "git+https://github.com/fng97/ziglint#7186ec400d9dcda4601c04cd76e74289121cb55f",
+            .hash = "ziglint-0.9.0-t0bwL-gjCQCId5_HZfKa4qAmUCbABI5OvALzV9oxFtPq",
         },
     },
     .minimum_zig_version = "0.17.1",

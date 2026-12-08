@@ -31,7 +31,10 @@ pub fn build(b: *std.Build) void {
         break :blk &run.step;
     });
 
-    test_step.dependOn(ziglint.addLint(b, ziglint_dep, b.pathList(&.{ "src", "build.zig" })));
+    test_step.dependOn(blk: {
+        const paths = b.pathList(&.{ "src", "build.zig" });
+        break :blk ziglint.addLint(b, ziglint_dep, paths);
+    });
 
     run_step.dependOn(blk: {
         const main = b.addExecutable(.{
