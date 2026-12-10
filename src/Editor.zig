@@ -286,8 +286,7 @@ pub fn tick(editor: *Editor, event: Event) error{
                     if (cursor_next) |offset| {
                         editor.cursor.update(editor.document.items, offset, .snap_update);
                         assert(editor.cursor.offset == offset);
-                        assert(std.mem.startsWith(
-                            u8,
+                        assert(std.ascii.startsWithIgnoreCase(
                             editor.document.items[offset..],
                             editor.search.items,
                         ));
