@@ -22,6 +22,7 @@ const esc_colour_reset = "\x1b[0m";
 
 const row_count_min = 2;
 const col_count_min = 32;
+const scroll_line_count = 3;
 
 io: std.Io,
 writer: *std.Io.Writer,
@@ -131,6 +132,25 @@ pub fn tick(editor: *Editor, event: Event) error{
             ),
             .normal, .insert, .notify, .nosave => {},
         }
+    } else if (event == .scroll) {
+        const document = editor.document.items;
+        const line_number_last = lineNumber(document, @intCast(document.len - 1));
+        const line_number_start = editor.viewport.line_number_start;
+        assert(line_number_start <= line_number_last);
+        editor.viewport.line_number_start = switch (event.scroll) {
+            .up => line_number_start -| scroll_line_count,
+            .down => @min(line_number_start + scroll_line_count, line_number_last),
+        };
+        const cursor_line_number = lineNumber(document, editor.cursor.offset);
+        if (cursor_line_number < editor.viewport.line_number_start) {
+            const count = editor.viewport.line_number_start - cursor_line_number;
+            editor.cursor.move(.down, count, document);
+        } else if (cursor_line_number > editor.viewport.lastLine()) {
+            const count = cursor_line_number - editor.viewport.lastLine();
+            editor.cursor.move(.up, count, document);
+        }
+        assert(lineNumber(document, editor.cursor.offset) >= editor.viewport.line_number_start);
+        assert(lineNumber(document, editor.cursor.offset) <= editor.viewport.lastLine());
     } else switch (editor.mode) {
         .normal => switch (event) {
             .ascii => |c| switch (c) {
@@ -314,7 +334,7 @@ pub fn tick(editor: *Editor, event: Event) error{
             .enter,
             .tab,
             => {}, // do nothing
-            .resize => unreachable,
+            .resize, .scroll => unreachable,
         },
         .insert => {
             editor.cursor.anchor = null;
@@ -349,7 +369,7 @@ pub fn tick(editor: *Editor, event: Event) error{
                     } else editor.mode = .{ .notify = .insert_would_oom };
                 },
                 .chord => {}, // do nothing
-                .resize => unreachable,
+                .resize, .scroll => unreachable,
             }
         },
         // The cursor is always at the end of the command, so instead of storing it we use
@@ -434,12 +454,12 @@ pub fn tick(editor: *Editor, event: Event) error{
                 editor.mode = .{ .notify = .command_not_recognised };
             },
             .tab, .chord => {}, // do nothing
-            .resize => unreachable,
+            .resize, .scroll => unreachable,
         },
         .notify => switch (event) {
             .enter, .escape => editor.mode = .normal,
             .ascii, .tab, .chord, .backspace => {}, // do nothing
-            .resize => unreachable,
+            .resize, .scroll => unreachable,
         },
         .nosave => switch (event) {
             .escape => editor.mode = .normal,
@@ -457,7 +477,7 @@ pub fn tick(editor: *Editor, event: Event) error{
                 else => {}, // do nothing
             },
             .enter, .tab, .chord, .backspace => {}, // do nothing
-            .resize => unreachable,
+            .resize, .scroll => unreachable,
         },
         // FIXME: This duplicates a lot of the prompt logic. Probably time for some prompt
         // abstraction.
@@ -485,7 +505,7 @@ pub fn tick(editor: *Editor, event: Event) error{
                 editor.mode = .normal;
             },
             .chord, .tab => {}, // do nothing
-            .resize => unreachable,
+            .resize, .scroll => unreachable,
         },
     }
 
@@ -1842,6 +1862,7 @@ pub const Event = union(enum) {
     enter,
     escape,
     tab,
+    scroll: enum { up, down },
 
     /// Give a parser action meaning. Returns null for actions that aren't recognised.
     fn decode(action: Parser.Action) ?Event {
@@ -1855,6 +1876,17 @@ pub const Event = union(enum) {
             },
             .esc_dispatch => return null,
             .csi_dispatch => |csi| {
+                if (csi.private_marker == '<' and csi.intermediates.len == 0 and
+                    csi.final == 'M' and csi.params.len == 3)
+                {
+                    // Scroll should behave the same regardless of modifiers. Ignore them.
+                    const modifier_mask: u32 = 0b11100;
+                    return switch (csi.params[0] & ~modifier_mask) {
+                        64 => .{ .scroll = .up },
+                        65 => .{ .scroll = .down },
+                        else => null,
+                    };
+                }
                 if (csi.private_marker) |_| return null;
                 if (csi.intermediates.len != 0) return null;
                 const first = if (0 < csi.params.len) csi.params[0] else return null;
@@ -2371,6 +2403,15 @@ test "event: decode resize" {
     });
 }
 
+test "event: decode scroll" {
+    try expectEvents("\x1b[<64;10;5M" ++ "\x1b[<65;1;1M" ++ "\x1b[<80;3;4M" ++ "\x1b[<69;3;4M", &.{
+        .{ .scroll = .up },
+        .{ .scroll = .down },
+        .{ .scroll = .up },
+        .{ .scroll = .down },
+    });
+}
+
 test "event: decode skips unsupported sequences" {
     try expectEvents(
         // KKP key codes must be unshifted (a not A).
@@ -2381,6 +2422,8 @@ test "event: decode skips unsupported sequences" {
             "\x1b[?1u" ++ "\x1b[1;2$u" ++
             // Resize without dimensions.
             "\x1b[48;24t" ++
+            "\x1b[<0;1;1M" ++ "\x1b[<0;1;1m" ++ "\x1b[<66;1;1M" ++ "\x1b[<64;1M" ++
+            "\x1b[64;1;1M" ++
             // Other actions.
             "\x1bc" ++ "\x1b]0;title\x07" ++ "\x01" ++ "\x1b[A" ++
             "a",
@@ -3099,6 +3142,7 @@ pub fn fuzzEditor(ctx: *EditorFuzzContext, smith: *std.testing.Smith) !void {
                     .modifiers = smith.value(Modifiers),
                 },
             },
+            .scroll => .{ .scroll = smith.value(@FieldType(Event, "scroll")) },
             inline .backspace, .enter, .escape, .tab => |tag| tag,
         };
 

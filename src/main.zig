@@ -12,11 +12,14 @@ const terminal_init =
     "\x1b[>1u" ++
     // Enable in-band resize notifications. See
     // https://gist.github.com/rockorager/e695fb2924d36b2bcf1fff4a3704bd83.
-    "\x1b[?2048h";
+    "\x1b[?2048h" ++
+    // Enable mouse reporting in SGR mode for scroll updates.
+    "\x1b[?1000h\x1b[?1006h";
 const terminal_deinit =
     "\x1b[?2026l" ++ // end synchronised update, in case we crashed mid-render
     "\x1b[0m" ++ // reset colours, in case we crashed mid-render
     "\x1b[?25h" ++ // show cursor
+    "\x1b[?1006l\x1b[?1000l" ++ // disable mouse reporting
     "\x1b[?2048l" ++ // disable in-band resize notifications
     "\x1b[<u" ++ // pop KKP flags
     "\x1b[?1049l"; // exit alt screen
