@@ -23,6 +23,11 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
+    const options = b.addOptions();
+    const fuzz_forever = filters.len == 1 and std.mem.eql(u8, filters[0], "rng fuzz: editor");
+    options.addOption(u64, "fuzz_runs", if (fuzz_forever) std.math.maxInt(u64) else 2_000);
+    mod.addOptions("build_options", options);
+
     test_step.dependOn(blk: {
         const run = b.addRunArtifact(b.addTest(.{
             .root_module = mod,
@@ -54,8 +59,8 @@ pub fn build(b: *std.Build) void {
     });
     test_step.dependOn(install_step); // make sure main executable gets built as part of tests
 
-    repro_step.dependOn(&b.addRunArtifact(
-        b.addExecutable(.{
+    repro_step.dependOn(blk: {
+        const run = b.addRunArtifact(b.addExecutable(.{
             .name = "fuzz_repro",
             .root_module = b.createModule(.{
                 .root_source_file = b.path("src/repro.zig"),
@@ -63,6 +68,8 @@ pub fn build(b: *std.Build) void {
                 .optimize = optimize,
                 .imports = &.{.{ .name = "Editor", .module = mod }},
             }),
-        }),
-    ).step);
+        }));
+        run.addPassthruArgs();
+        break :blk &run.step;
+    });
 }

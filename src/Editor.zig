@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const build_options = @import("build_options");
 
 const Editor = @This();
 const assert = std.debug.assert;
@@ -2485,7 +2486,7 @@ fn fuzzParser(ctx: *ParserFuzzContext, smith: *std.testing.Smith) !void {
     try std.testing.expect(resynced);
 }
 
-test fuzzParser {
+test "zig fuzz: parser" {
     var ctx: ParserFuzzContext = .{};
     try std.testing.fuzz(&ctx, fuzzParser, .{});
 }
@@ -3084,7 +3085,7 @@ pub const EditorFuzzContext = struct {
     }
 };
 
-pub fn fuzzEditor(ctx: *EditorFuzzContext, smith: *std.testing.Smith) !void {
+pub fn fuzzEditor(ctx: *EditorFuzzContext, smith: anytype) !void {
     @disableInstrumentation();
 
     const row_count_max = EditorFuzzContext.row_count_max;
@@ -3161,10 +3162,96 @@ pub fn fuzzEditor(ctx: *EditorFuzzContext, smith: *std.testing.Smith) !void {
     }
 }
 
-test fuzzEditor {
+test "zig fuzz: editor" {
     std.testing.log_level = .err;
     var ctx: EditorFuzzContext = .{};
-    return std.testing.fuzz(&ctx, fuzzEditor, .{});
+    return std.testing.fuzz(&ctx, struct {
+        fn testOne(c: *EditorFuzzContext, smith: *std.testing.Smith) !void {
+            return fuzzEditor(c, smith);
+        }
+    }.testOne, .{});
+}
+
+/// Implements Smith API but outputs are random instead of coverage-guided. Only real difference is
+/// eos(). We provide its odds directly and then roll the dice.
+const RngSmith = struct {
+    pub const Weight = std.testing.Smith.Weight;
+
+    random: std.Random,
+    eos_chance: u32,
+
+    fn sumWeightsInclusive(weights: []const Weight) u64 {
+        var sum: u64 = std.math.maxInt(u64);
+        for (weights) |w| sum +%= (w.max - w.min +% 1) *% w.weight;
+        return sum;
+    }
+
+    fn weightedValue(s: *RngSmith, weights: []const Weight, incl_sum: u64) u64 {
+        var n = s.random.int(u64);
+        const limit = incl_sum +% 1;
+        if (limit != 0) n = std.Random.limitRangeBiased(u64, n, limit);
+        for (weights) |w| {
+            const incl_vals = (w.max - w.min) * w.weight + (w.weight - 1);
+            if (n > incl_vals) n -= incl_vals + 1 else return w.min + n / w.weight;
+        }
+        unreachable;
+    }
+
+    fn fromInt(T: type, int: u64) T {
+        const B = @Int(.unsigned, @bitSizeOf(T));
+        return switch (@typeInfo(T)) {
+            .@"enum" => @fromBackingInt(@intCast(int)),
+            else => @bitCast(@as(B, @intCast(int))),
+        };
+    }
+
+    pub fn value(s: *RngSmith, T: type) T {
+        return s.valueWeighted(T, std.testing.Smith.baselineWeights(T));
+    }
+
+    pub fn valueWeighted(s: *RngSmith, T: type, weights: []const Weight) T {
+        return fromInt(T, s.weightedValue(weights, sumWeightsInclusive(weights)));
+    }
+
+    pub fn valueRangeAtMost(s: *RngSmith, T: type, at_least: T, at_most: T) T {
+        return s.valueWeighted(T, &.{.rangeAtMost(T, at_least, at_most, 1)});
+    }
+
+    pub fn valueRangeLessThan(s: *RngSmith, T: type, at_least: T, less_than: T) T {
+        return s.valueWeighted(T, &.{.rangeLessThan(T, at_least, less_than, 1)});
+    }
+
+    pub fn bytesWeighted(s: *RngSmith, out: []u8, weights: []const Weight) void {
+        const incl_sum = sumWeightsInclusive(weights);
+        for (out) |*b| b.* = @intCast(s.weightedValue(weights, incl_sum));
+    }
+
+    pub fn slice(s: *RngSmith, buf: []u8) u32 {
+        const len = s.valueRangeAtMost(u32, 0, @intCast(buf.len));
+        s.bytesWeighted(buf[0..len], std.testing.Smith.baselineWeights(u8));
+        return len;
+    }
+
+    pub fn eos(s: *RngSmith) bool {
+        return s.random.uintLessThan(u32, s.eos_chance) == 0;
+    }
+};
+
+pub fn fuzzEditorRng(ctx: *EditorFuzzContext, seed: u64) !void {
+    var prng: std.Random.DefaultPrng = .init(seed);
+    const random = prng.random();
+    var smith: RngSmith = .{
+        .random = random,
+        .eos_chance = @as(u32, 1) << random.uintAtMost(u5, 10),
+    };
+    return fuzzEditor(ctx, &smith);
+}
+
+test "rng fuzz: editor" {
+    std.testing.log_level = .err;
+    var ctx: EditorFuzzContext = .{};
+    var prng: std.Random.DefaultPrng = .init(std.testing.random_seed);
+    for (0..build_options.fuzz_runs) |_| try fuzzEditorRng(&ctx, prng.random().int(u64));
 }
 
 test Modifiers {
