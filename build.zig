@@ -58,7 +58,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(install_step); // make sure main executable gets built as part of tests
 
     repro_step.dependOn(blk: {
-        const run = b.addRunArtifact(b.addExecutable(.{
+        const repro = b.addExecutable(.{
             .name = "fuzz_repro",
             .root_module = b.createModule(.{
                 .root_source_file = b.path("src/repro.zig"),
@@ -66,7 +66,9 @@ pub fn build(b: *std.Build) void {
                 .optimize = optimize,
                 .imports = &.{.{ .name = "Editor", .module = mod }},
             }),
-        }));
+        });
+        test_step.dependOn(&repro.step);
+        const run = b.addRunArtifact(repro);
         run.addPassthruArgs();
         break :blk &run.step;
     });
