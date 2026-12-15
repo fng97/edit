@@ -1,6 +1,6 @@
 const std = @import("std");
 const Editor = @import("Editor");
-const EditorFuzzContext = Editor.EditorFuzzContext;
+const EditorFuzzCtx = Editor.EditorFuzzCtx;
 const fuzzEditor = Editor.fuzzEditor;
 const fuzzEditorRng = Editor.fuzzEditorRng;
 
@@ -8,7 +8,10 @@ pub fn main(init: std.process.Init) !void {
     const allocator = init.arena.allocator();
     const io = init.io;
 
-    var ctx: EditorFuzzContext = .{};
+    var ctx: EditorFuzzCtx = .{ .buffers = try .alloc(
+        allocator,
+        .{ .file_size_max = EditorFuzzCtx.file_size_max },
+    ) };
     var args_iterator = init.minimal.args.iterate();
     std.debug.assert(args_iterator.skip());
     const arg = args_iterator.next() orelse {

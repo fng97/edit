@@ -29,8 +29,6 @@ io: std.Io,
 writer: *std.Io.Writer,
 
 is_test: bool,
-col_count_max: u32,
-row_count_max: u32,
 file_path: []const u8,
 viewport: Viewport,
 cursor: Cursor,
@@ -66,9 +64,11 @@ pub const Buffers = struct {
     prompt: []u8,
     search: []u8,
 
+    const prompt_size = 256;
+
     pub fn alloc(
         allocator: std.mem.Allocator,
-        options: struct { file_size_max: u32, col_count_max: u32 },
+        options: struct { file_size_max: u32 },
     ) error{OutOfMemory}!Buffers {
         const document = try allocator.alloc(u8, options.file_size_max);
         errdefer allocator.free(document);
@@ -76,8 +76,7 @@ pub const Buffers = struct {
         errdefer allocator.free(clipboard);
         const scratch = try allocator.alloc(u8, options.file_size_max);
         errdefer allocator.free(scratch);
-        // -1 accounts for the ':' shown when the prompt is active.
-        const prompt = try allocator.alloc(u8, options.col_count_max - 1);
+        const prompt = try allocator.alloc(u8, prompt_size);
         errdefer allocator.free(prompt);
         // This is where we store the last search, so it has to be at least as big as the prompt.
         const search = try allocator.alloc(u8, prompt.len);
@@ -101,11 +100,7 @@ pub const Buffers = struct {
     }
 };
 
-pub fn tick(editor: *Editor, event: Event) error{
-    ViewportTooLarge,
-    ViewportTooSmall,
-    WriteFailed,
-}!bool {
+pub fn tick(editor: *Editor, event: Event) error{WriteFailed}!bool {
     // Check the key is valid.
     if (event == .key) switch (event.key) {
         .ascii => |c| switch (c) {
@@ -124,18 +119,8 @@ pub fn tick(editor: *Editor, event: Event) error{
         .resize => |dimensions| {
             editor.viewport.row_count = dimensions.row_count;
             editor.viewport.col_count = dimensions.col_count;
-            const cursor_position = position(editor.document.items, editor.cursor.offset);
-            try editor.focus(cursor_position);
-            switch (editor.mode) {
-                // Crop the command text so it still fits on the row with the ':' or '/'  prefix and
-                // the cursor after it.
-                .search, .prompt => |*text| text.shrinkRetainingCapacity(
-                    @min(text.items.len, editor.viewport.col_count -| 2),
-                ),
-                .normal, .insert, .notify, .nosave => {},
-            }
         },
-        .scroll => |direction| {
+        .scroll => |direction| if (!editor.viewport.tooSmall()) {
             const document = editor.document.items;
             const line_number_last = lineNumber(document, @intCast(document.len - 1));
             const line_number_start = editor.viewport.line_number_start;
@@ -303,7 +288,7 @@ pub fn tick(editor: *Editor, event: Event) error{
                 ) catch {
                     editor.mode = .{ .notify = .insert_would_oom };
                 },
-                'z' => try editor.centreCursorVertically(),
+                'z' => editor.centreCursorVertically(),
                 '/' => editor.mode = .{ .search = .initBuffer(editor.prompt_buffer) },
                 'n', 'N' => if (editor.cursor.anchor == null and editor.search.items.len > 0) {
                     const cursor_next = if (c == 'n')
@@ -317,7 +302,7 @@ pub fn tick(editor: *Editor, event: Event) error{
                             editor.document.items[offset..],
                             editor.search.items,
                         ));
-                        try editor.centreCursorVertically();
+                        editor.centreCursorVertically();
                     }
                 },
                 else => {},
@@ -331,7 +316,7 @@ pub fn tick(editor: *Editor, event: Event) error{
                             editor.viewport.row_count / 3,
                             editor.document.items,
                         );
-                        try editor.centreCursorVertically();
+                        editor.centreCursorVertically();
                     },
                     else => {},
                 }
@@ -381,10 +366,7 @@ pub fn tick(editor: *Editor, event: Event) error{
         // `prompt.items.len`.
         .prompt => |*prompt| switch (event.key) {
             .escape => editor.mode = .normal,
-            // Keep entering text as long as we've got room in the prompt and on the row.
-            .ascii => |c| if (prompt.items.len < prompt.capacity and
-                // The -2 below includes -1 for the cursor and -1 for the ':'.
-                prompt.items.len < editor.viewport.col_count - 2)
+            .ascii => |c| if (prompt.items.len < prompt.capacity)
                 prompt.appendAssumeCapacity(c),
             .backspace => _ = prompt.pop(),
             .enter => if (std.meta.stringToEnum(
@@ -452,7 +434,7 @@ pub fn tick(editor: *Editor, event: Event) error{
                 const line_number = @max(number, 1) - 1;
                 if (lineHeadFromNumber(editor.document.items, line_number)) |head| {
                     editor.cursor.update(editor.document.items, head, .snap_remain);
-                    try editor.centreCursorVertically();
+                    editor.centreCursorVertically();
                 }
                 editor.mode = .normal;
             } else {
@@ -485,11 +467,7 @@ pub fn tick(editor: *Editor, event: Event) error{
         // abstraction.
         .search => |*text| switch (event.key) {
             .escape => editor.mode = .normal,
-            // Keep entering text as long as we've got room in the prompt and on the row. The -2
-            // below includes -1 for the cursor and -1 for the '/'.
-            .ascii => |c| if (text.items.len < text.capacity and
-                text.items.len < editor.viewport.col_count - 2)
-                text.appendAssumeCapacity(c),
+            .ascii => |c| if (text.items.len < text.capacity) text.appendAssumeCapacity(c),
             .backspace => _ = text.pop(),
             .enter => if (text.items.len != 0) {
                 assert(text.capacity == editor.search.capacity);
@@ -502,7 +480,7 @@ pub fn tick(editor: *Editor, event: Event) error{
                         editor.document.items[offset..],
                         editor.search.items,
                     ));
-                    try editor.centreCursorVertically();
+                    editor.centreCursorVertically();
                 }
                 editor.mode = .normal;
             },
@@ -536,18 +514,16 @@ pub fn tick(editor: *Editor, event: Event) error{
     ));
     assert(cursor_position.line_offset <= editor.cursor.line_offset_snap);
 
-    try editor.focus(cursor_position);
+    editor.focus(cursor_position);
     try editor.render(cursor_position);
 
     return true;
 }
 
 /// Focus the viewport: Ensure it contains the cursor.
-fn focus(editor: *Editor, cursor: Position) error{ ViewportTooSmall, ViewportTooLarge }!void {
-    const row_count = editor.viewport.row_count;
-    const row_count_max = editor.row_count_max;
-    const col_count = editor.viewport.col_count;
-    const col_count_max = editor.col_count_max;
+fn focus(editor: *Editor, cursor: Position) void {
+    if (editor.viewport.tooSmall()) return;
+
     const line_number = cursor.line_number;
     const line_offset = cursor.line_offset;
 
@@ -557,12 +533,6 @@ fn focus(editor: *Editor, cursor: Position) error{ ViewportTooSmall, ViewportToo
         assert(cursor.line_offset >= editor.viewport.line_offset_start);
         assert(cursor.line_offset <= editor.viewport.lastOffset());
     }
-
-    // Check viewport dimensions.
-    if (row_count < row_count_min) return error.ViewportTooSmall;
-    if (row_count > row_count_max) return error.ViewportTooLarge;
-    if (col_count < col_count_min) return error.ViewportTooSmall;
-    if (col_count > col_count_max) return error.ViewportTooLarge;
 
     const last_line = editor.viewport.lastLine();
     if (line_number < editor.viewport.line_number_start) {
@@ -582,7 +552,6 @@ fn render(editor: *const Editor, cursor: Position) error{WriteFailed}!void {
     const writer = editor.writer;
     const row_count = editor.viewport.row_count;
     const col_count = editor.viewport.col_count;
-    const gutter_width = editor.viewport.gutterWidth();
     const line_number_start = editor.viewport.line_number_start;
     const line_offset_start = editor.viewport.line_offset_start;
     const document = editor.document.items;
@@ -605,6 +574,13 @@ fn render(editor: *const Editor, cursor: Position) error{WriteFailed}!void {
     try writer.writeAll("\x1b[2J");
     // Place cursor at top left. See https://ghostty.org/docs/vt/csi/cup.
     try writer.writeAll("\x1b[H");
+
+    if (editor.viewport.tooSmall()) {
+        try writer.writeAll("\x1b[?2026l");
+        return writer.flush();
+    }
+
+    const gutter_width = editor.viewport.gutterWidth();
 
     // Render the document.
     assert(document.len > 0);
@@ -690,9 +666,8 @@ fn render(editor: *const Editor, cursor: Position) error{WriteFailed}!void {
             try writer.print(" {d},{d}", .{ cursor.line_number + 1, cursor.line_offset + 1 });
         },
         .search, .prompt => |text| {
-            assert(text.items.len + 1 <= col_count);
             try writer.writeByte(if (editor.mode == .prompt) ':' else '/');
-            try writer.writeAll(text.items);
+            try writer.writeAll(text.items[text.items.len -| (col_count - 2)..]);
         },
         .nosave => {
             const msg = "Save changes (y/n)?";
@@ -718,9 +693,9 @@ fn render(editor: *const Editor, cursor: Position) error{WriteFailed}!void {
     const cursor_cell: Viewport.Cell = switch (editor.mode) {
         .prompt, .search => |text| .{
             .row = editor.viewport.row_count - 1, // final row
-            // The cursor is always at the end of the text. That is, its offset in the text is the
-            // text size.
-            .col = @intCast(text.items.len + 1), // +1 for the ':' or '/' prefix
+            // The cursor is always at the end of the text, which is cropped to fit the row. The +1
+            // is for the ':' or '/' prefix.
+            .col = @min(text.items.len, col_count - 2) + 1,
         },
         .normal, .notify, .nosave, .insert => .{
             .row = cursor.line_number - line_number_start,
@@ -746,10 +721,8 @@ pub fn init(args: struct {
     file_path: []const u8,
     file_reader: *std.Io.Reader,
     writer: *std.Io.Writer,
-    col_count: u32,
-    row_count: u32,
-    col_count_max: u32,
-    row_count_max: u32,
+    col_count: u16,
+    row_count: u16,
     cursor_line_number: u32,
     cursor_line_offset: u32,
     is_test: bool,
@@ -758,7 +731,6 @@ pub fn init(args: struct {
     // buffers).
     assert(args.buffers.document.len == args.buffers.clipboard.len);
     assert(args.buffers.document.len == args.buffers.scratch.len);
-    assert(args.buffers.prompt.len == args.col_count_max - 1); // -1 for the ':' in prompt
     assert(args.buffers.search.len == args.buffers.prompt.len);
 
     // Read file into scratch buffer before loading into `document`.
@@ -798,33 +770,24 @@ pub fn init(args: struct {
         .search = .initBuffer(args.buffers.search),
         .prompt_buffer = args.buffers.prompt,
         .scratch_buffer = args.buffers.scratch,
-        .col_count_max = args.col_count_max,
-        .row_count_max = args.row_count_max,
     };
 }
 
 /// Do initial render. After this, `tick` renders on every event.
-pub fn start(editor: *Editor) !void {
+pub fn start(editor: *Editor) error{WriteFailed}!void {
     const cursor_position = position(editor.document.items, editor.cursor.offset);
-    try editor.centreCursorVertically();
+    editor.centreCursorVertically();
     try editor.render(cursor_position);
 }
 
-fn centreCursorVertically(editor: *Editor) error{ ViewportTooSmall, ViewportTooLarge }!void {
-    assert(editor.viewport.row_count >= 2);
-
+fn centreCursorVertically(editor: *Editor) void {
     const cursor_position = position(editor.document.items, editor.cursor.offset);
 
-    const rows_to_middle = editor.viewport.row_count / 2 - 1;
+    const rows_to_middle = editor.viewport.row_count / 2 -| 1;
     if (rows_to_middle < cursor_position.line_number)
         editor.viewport.line_number_start = cursor_position.line_number - rows_to_middle;
 
-    try editor.focus(cursor_position); // in case centring widens the gutter
-
-    assert(cursor_position.line_number >= editor.viewport.line_number_start);
-    assert(cursor_position.line_number <= editor.viewport.lastLine());
-    assert(cursor_position.line_offset >= editor.viewport.line_offset_start);
-    assert(cursor_position.line_offset <= editor.viewport.lastOffset());
+    editor.focus(cursor_position); // in case centring widens the gutter
 }
 
 /// Fake formatter for testing. Double all blank lines. Remove all indentation. Fails on a syntax
@@ -1037,8 +1000,8 @@ fn writeFile(
 const Position = struct { line_number: u32, line_offset: u32 };
 
 const Viewport = struct {
-    row_count: u32,
-    col_count: u32,
+    row_count: u16,
+    col_count: u16,
     line_number_start: u32, // line number of the top line
     line_offset_start: u32, // viewport offset into lines (for horizontal scroll)
 
@@ -1047,6 +1010,10 @@ const Viewport = struct {
         row: u32,
         col: u32,
     };
+
+    fn tooSmall(viewport: Viewport) bool {
+        return viewport.row_count < row_count_min or viewport.col_count < col_count_min;
+    }
 
     /// Last line offset visible in the viewport.
     fn lastOffset(viewport: Viewport) u32 {
@@ -1853,7 +1820,7 @@ const Modifiers = packed struct(u8) {
     }
 };
 
-const ViewportDimensions = struct { row_count: u32, col_count: u32 };
+const ViewportDimensions = struct { row_count: u16, col_count: u16 };
 
 pub const Event = union(enum) {
     resize: ViewportDimensions,
@@ -1911,11 +1878,12 @@ pub const Event = union(enum) {
                     't' => switch (first) {
                         // Resize: CSI 48 ; height_chars ; width_chars ; height_pix ; width_pix t.
                         // See https://gist.github.com/rockorager/e695fb2924d36b2bcf1fff4a3704bd83.
-                        48 => return .{
-                            .resize = .{
-                                .row_count = if (1 < csi.params.len) csi.params[1] else return null,
-                                .col_count = if (2 < csi.params.len) csi.params[2] else return null,
-                            },
+                        48 => {
+                            if (csi.params.len < 3) return null;
+                            return .{ .resize = .{
+                                .row_count = std.math.cast(u16, csi.params[1]) orelse return null,
+                                .col_count = std.math.cast(u16, csi.params[2]) orelse return null,
+                            } };
                         },
                         else => return null,
                     },
@@ -2408,6 +2376,9 @@ test "event: decode resize" {
     try expectEvents("\x1b[48;24;80;480;800t", &.{
         .{ .resize = .{ .row_count = 24, .col_count = 80 } },
     });
+    try expectEvents("\x1b[48;65535;65535t" ++ "\x1b[48;65536;80t" ++ "\x1b[48;24;65536t", &.{
+        .{ .resize = .{ .row_count = 65535, .col_count = 65535 } },
+    });
 }
 
 test "event: decode scroll" {
@@ -2438,12 +2409,12 @@ test "event: decode skips unsupported sequences" {
     );
 }
 
-const ParserFuzzContext = struct {
+const ParserFuzzCtx = struct {
     parser: Parser = .{},
     input_buffer: [128]u8 = undefined,
 };
 
-fn fuzzParser(ctx: *ParserFuzzContext, smith: *std.testing.Smith) !void {
+fn fuzzParser(ctx: *ParserFuzzCtx, smith: *std.testing.Smith) !void {
     @disableInstrumentation();
 
     const parser = &ctx.parser;
@@ -2493,7 +2464,7 @@ fn fuzzParser(ctx: *ParserFuzzContext, smith: *std.testing.Smith) !void {
 }
 
 test "zig fuzz: parser" {
-    var ctx: ParserFuzzContext = .{};
+    var ctx: ParserFuzzCtx = .{};
     try std.testing.fuzz(&ctx, fuzzParser, .{});
 }
 
@@ -3067,35 +3038,21 @@ fn position(buffer: []const u8, offset: u32) Position {
     };
 }
 
-pub const EditorFuzzContext = struct {
-    const file_size_max = 512;
-    const col_count_max = 80;
-    const row_count_max = 60;
+pub const EditorFuzzCtx = struct {
+    pub const file_size_max = 512;
 
+    const file_path_size_max = 80;
+
+    buffers: Buffers,
     file_buffer: [file_size_max]u8 = undefined,
-    file_path_buffer: [col_count_max]u8 = undefined,
-    document_buffer: [file_size_max]u8 = undefined,
-    clipboard_buffer: [file_size_max]u8 = undefined,
-    scratch_buffer: [file_size_max]u8 = undefined,
-    prompt_buffer: [col_count_max - 1]u8 = undefined,
-    search_buffer: [col_count_max - 1]u8 = undefined,
-
-    fn buffers(ctx: *EditorFuzzContext) Buffers {
-        return .{
-            .document = &ctx.document_buffer,
-            .clipboard = &ctx.clipboard_buffer,
-            .scratch = &ctx.scratch_buffer,
-            .prompt = &ctx.prompt_buffer,
-            .search = &ctx.search_buffer,
-        };
-    }
+    file_path_buffer: [file_path_size_max]u8 = undefined,
 };
 
-pub fn fuzzEditor(ctx: *EditorFuzzContext, smith: anytype) !void {
+pub fn fuzzEditor(ctx: *EditorFuzzCtx, smith: anytype) !void {
     @disableInstrumentation();
 
-    const row_count_max = EditorFuzzContext.row_count_max;
-    const col_count_max = EditorFuzzContext.col_count_max;
+    const row_count_max = 100;
+    const col_count_max = 200;
 
     // Generate editor state.
     const file_size = smith.valueRangeLessThan(u32, 1, ctx.file_buffer.len);
@@ -3107,8 +3064,8 @@ pub fn fuzzEditor(ctx: *EditorFuzzContext, smith: anytype) !void {
     if (file[file.len - 1] != '\n') file[file.len - 1] = '\n';
     const file_path_size = smith.slice(&ctx.file_path_buffer);
     const file_path = ctx.file_path_buffer[0..file_path_size];
-    const row_count = smith.valueRangeAtMost(u32, row_count_min, row_count_max);
-    const col_count = smith.valueRangeAtMost(u32, col_count_min, col_count_max);
+    const row_count = smith.valueRangeAtMost(u16, 0, row_count_max);
+    const col_count = smith.valueRangeAtMost(u16, 0, col_count_max);
     const cursor_offset = smith.valueRangeLessThan(u32, 0, file_size);
     const cursor_position = position(file, cursor_offset);
 
@@ -3116,14 +3073,12 @@ pub fn fuzzEditor(ctx: *EditorFuzzContext, smith: anytype) !void {
     var file_reader: std.Io.Reader = .fixed(file);
     var editor = try Editor.init(.{
         .io = .failing,
-        .buffers = ctx.buffers(),
+        .buffers = ctx.buffers,
         .file_path = file_path,
         .file_reader = &file_reader,
         .writer = &discarding_writer.writer,
         .col_count = col_count,
         .row_count = row_count,
-        .col_count_max = col_count_max,
-        .row_count_max = row_count_max,
         .cursor_line_number = cursor_position.line_number,
         .cursor_line_offset = cursor_position.line_offset,
         .is_test = true,
@@ -3139,8 +3094,8 @@ pub fn fuzzEditor(ctx: *EditorFuzzContext, smith: anytype) !void {
         })) {
             .resize => .{
                 .resize = .{
-                    .row_count = smith.valueRangeLessThan(u32, row_count_min, row_count_max),
-                    .col_count = smith.valueRangeLessThan(u32, col_count_min, col_count_max),
+                    .row_count = smith.valueRangeAtMost(u16, 0, row_count_max),
+                    .col_count = smith.valueRangeAtMost(u16, 0, col_count_max),
                 },
             },
             .scroll => .{ .scroll = smith.value(@FieldType(Event, "scroll")) },
@@ -3180,9 +3135,13 @@ pub fn fuzzEditor(ctx: *EditorFuzzContext, smith: anytype) !void {
 
 test "zig fuzz: editor" {
     std.testing.log_level = .err;
-    var ctx: EditorFuzzContext = .{};
+    var ctx: EditorFuzzCtx = .{ .buffers = try .alloc(
+        std.testing.allocator,
+        .{ .file_size_max = EditorFuzzCtx.file_size_max },
+    ) };
+    defer ctx.buffers.free(std.testing.allocator);
     return std.testing.fuzz(&ctx, struct {
-        fn testOne(c: *EditorFuzzContext, smith: *std.testing.Smith) !void {
+        fn testOne(c: *EditorFuzzCtx, smith: *std.testing.Smith) !void {
             return fuzzEditor(c, smith);
         }
     }.testOne, .{});
@@ -3253,7 +3212,7 @@ const RngSmith = struct {
     }
 };
 
-pub fn fuzzEditorRng(ctx: *EditorFuzzContext, seed: u64) !void {
+pub fn fuzzEditorRng(ctx: *EditorFuzzCtx, seed: u64) !void {
     var prng: std.Random.DefaultPrng = .init(seed);
     const random = prng.random();
     var smith: RngSmith = .{
@@ -3265,7 +3224,11 @@ pub fn fuzzEditorRng(ctx: *EditorFuzzContext, seed: u64) !void {
 
 test "rng fuzz: editor" {
     std.testing.log_level = .err;
-    var ctx: EditorFuzzContext = .{};
+    var ctx: EditorFuzzCtx = .{ .buffers = try .alloc(
+        std.testing.allocator,
+        .{ .file_size_max = EditorFuzzCtx.file_size_max },
+    ) };
+    defer ctx.buffers.free(std.testing.allocator);
     var prng: std.Random.DefaultPrng = .init(std.testing.random_seed);
     for (0..build_options.fuzz_runs) |_| try fuzzEditorRng(&ctx, prng.random().int(u64));
 }
@@ -3319,10 +3282,7 @@ test Modifiers {
 test "handle allocation failures" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
         fn allocAndFree(allocator: std.mem.Allocator) !void {
-            const buffers: Buffers = try .alloc(allocator, .{
-                .file_size_max = 64,
-                .col_count_max = 80,
-            });
+            const buffers: Buffers = try .alloc(allocator, .{ .file_size_max = 64 });
             buffers.free(allocator);
         }
     }.allocAndFree, .{});

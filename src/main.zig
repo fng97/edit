@@ -101,11 +101,8 @@ pub fn main(init: std.process.Init) !void {
         else => return error.FirstEventMustBeResize,
     };
 
-    const col_count_max = 400;
-    const row_count_max = 300;
     const buffers: Editor.Buffers = try .alloc(allocator, .{
         .file_size_max = 1 * 1024 * 1024, // 1 MiB
-        .col_count_max = col_count_max,
     });
     defer buffers.free(allocator);
 
@@ -121,8 +118,6 @@ pub fn main(init: std.process.Init) !void {
         .cursor_line_offset = if (cursor_line_offset) |clo| clo - 1 else 0,
         .row_count = dimensions.row_count,
         .col_count = dimensions.col_count,
-        .col_count_max = col_count_max,
-        .row_count_max = row_count_max,
         .is_test = false,
     });
     file.close(io);
