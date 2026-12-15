@@ -300,30 +300,27 @@ pub fn tick(editor: *Editor, event: Event) error{WriteFailed}!bool {
                     if (anchor.lines) null else .{ .offset = anchor.offset, .lines = true }
                 else
                     .{ .offset = editor.cursor.offset, .lines = true },
-                'd' => delete(
-                    &editor.document,
-                    &editor.clipboard,
-                    &editor.cursor,
-                    &editor.dirty,
-                ),
                 ':' => editor.mode = .{ .prompt = .initBuffer(editor.prompt_buffer) },
-                'y' => yank(editor.document.items, &editor.clipboard, &editor.cursor),
-                // Yank/delete to the system clipboard.
-                'Y', 'D' => {
+                'y', 'Y', 'd', 'D' => {
+                    const cursor_before = editor.cursor;
+                    if (cursor_before.anchor == null) editor.cursor.anchor =
+                        .{ .offset = editor.cursor.offset, .lines = true };
                     const document = editor.document.items;
-                    try editor.writer.writeAll("\x1b]52;c;");
-                    try std.base64.standard.Encoder.encodeWriter(
-                        editor.writer,
-                        if (editor.cursor.selection(document)) |selection|
-                            selection.slice(document)
-                        else
-                            document[editor.cursor.offset..][0..1],
-                    );
-                    try editor.writer.writeAll("\x1b\\");
-                    if (c == 'Y')
-                        yank(document, null, &editor.cursor)
-                    else
-                        delete(&editor.document, null, &editor.cursor, &editor.dirty);
+                    const selection = editor.cursor.selection(document).?;
+                    // Yank/delete to the system clipboard.
+                    if (c == 'Y' or c == 'D') {
+                        try editor.writer.writeAll("\x1b]52;c;");
+                        try std.base64.standard.Encoder.encodeWriter(
+                            editor.writer,
+                            selection.slice(document),
+                        );
+                        try editor.writer.writeAll("\x1b\\");
+                    }
+                    const clipboard = if (c == 'y' or c == 'd') &editor.clipboard else null;
+                    if (c == 'y' or c == 'Y') {
+                        yank(document, clipboard, &editor.cursor);
+                        if (cursor_before.anchor == null) editor.cursor = cursor_before;
+                    } else delete(&editor.document, clipboard, &editor.cursor, &editor.dirty);
                 },
                 // 'P' => {}, // TODO: paste before
                 'p' => paste(
@@ -1689,8 +1686,8 @@ test "system clipboard" {
     try std.testing.expectEqual(null, editor.cursor.anchor);
     writer.end = 0;
     _ = try editor.tick(.{ .key = .{ .ascii = 'D' } });
-    try std.testing.expectEqualStrings("\x1b]52;c;ZA==\x1b\\" ++ frame, writer.buffered());
-    try std.testing.expectEqualStrings("c\n\n", editor.document.items);
+    try std.testing.expectEqualStrings("\x1b]52;c;ZAo=\x1b\\" ++ frame, writer.buffered());
+    try std.testing.expectEqualStrings("c\n", editor.document.items);
     try std.testing.expectEqualStrings("local", editor.clipboard.items);
 }
 
@@ -1700,14 +1697,13 @@ fn delete(
     cursor: *Cursor,
     dirty: *bool,
 ) void {
-    // If it's a selection, snap cursor to head after yank.
+    // Snap cursor to head after yank.
     var cursor_offset = cursor.head(document.items);
     const len_before = document.items.len;
 
     if (clipboard) |c| yankInner(document.items, c, cursor.*);
 
-    // Delete from the head of the selection or, without a selection, the byte under the cursor.
-    const size: u32 = if (cursor.selection(document.items)) |selection| selection.size() else 1;
+    const size = cursor.selection(document.items).?.size();
     // We're removing at least one byte. Even if the trailing newline has to be added back the
     // document can't grow, so this never returns an error.
     assert(size > 0);
@@ -1761,7 +1757,7 @@ test delete {
     dirty = false;
     document.clearRetainingCapacity();
     document.appendSliceAssumeCapacity(document_original); // refill document
-    cursor = .{ .offset = 0, .anchor = null, .line_offset_snap = 0 };
+    cursor = .{ .offset = 0, .anchor = .{ .offset = 0, .lines = false }, .line_offset_snap = 0 };
     delete(&document, &clipboard, &cursor, &dirty);
     try std.testing.expectEqualStrings("H", clipboard.items);
     try std.testing.expectEqualStrings(document_original[1..], document.items);
@@ -1783,7 +1779,7 @@ test delete {
     // Deleting a newline between lines joins them.
     document.clearRetainingCapacity();
     document.appendSliceAssumeCapacity(document_original); // refill document
-    cursor = .{ .offset = 13, .anchor = null, .line_offset_snap = 13 };
+    cursor = .{ .offset = 13, .anchor = .{ .offset = 13, .lines = false }, .line_offset_snap = 13 };
     delete(&document, &clipboard, &cursor, &dirty);
     try std.testing.expectEqualStrings("\n", clipboard.items);
     try std.testing.expectEqualStrings(
@@ -1796,7 +1792,7 @@ test delete {
     // Deleting the trailing newline puts it back. The document is unchanged but still marked
     // dirty (harmless false positive).
     dirty = false;
-    cursor = .{ .offset = 50, .anchor = null, .line_offset_snap = 50 };
+    cursor = .{ .offset = 50, .anchor = .{ .offset = 50, .lines = false }, .line_offset_snap = 50 };
     delete(&document, &clipboard, &cursor, &dirty);
     try std.testing.expectEqualStrings("\n", clipboard.items);
     try std.testing.expectEqualStrings(
@@ -1851,10 +1847,10 @@ test delete {
     try std.testing.expectEqual(13, cursor.offset);
     try std.testing.expectEqual(13, cursor.line_offset_snap);
 
-    // Same with a single byte: deleting the newline of an empty last line.
+    // Same with a single byte selection: deleting the newline of an empty last line.
     document.clearRetainingCapacity();
     document.appendSliceAssumeCapacity("a\n\n");
-    cursor = .{ .offset = 2, .anchor = null, .line_offset_snap = 0 };
+    cursor = .{ .offset = 2, .anchor = .{ .offset = 2, .lines = false }, .line_offset_snap = 0 };
     delete(&document, &clipboard, &cursor, &dirty);
     try std.testing.expectEqualStrings("a\n", document.items);
     try std.testing.expectEqual(1, cursor.offset);
@@ -1863,14 +1859,11 @@ test delete {
 fn yankInner(document: []const u8, clipboard: *std.ArrayList(u8), cursor: Cursor) void {
     assert(clipboard.capacity >= document.len); // any selection fits
     clipboard.clearRetainingCapacity();
-    if (cursor.selection(document)) |selection|
-        clipboard.appendSliceAssumeCapacity(selection.slice(document))
-    else
-        clipboard.appendAssumeCapacity(document[cursor.offset]);
+    clipboard.appendSliceAssumeCapacity(cursor.selection(document).?.slice(document));
 }
 
 fn yank(document: []const u8, clipboard: ?*std.ArrayList(u8), cursor: *Cursor) void {
-    // If it's a selection, snap cursor to head after yank.
+    // Snap cursor to head after yank.
     const cursor_offset = cursor.head(document);
     if (clipboard) |c| yankInner(document, c, cursor.*);
     cursor.anchor = null; // unselect
@@ -1883,7 +1876,7 @@ test yank {
     var clipboard: std.ArrayList(u8) = .initBuffer(&clipboard_buffer);
     var cursor: Cursor = undefined;
 
-    cursor = .{ .offset = 0, .anchor = null, .line_offset_snap = 0 };
+    cursor = .{ .offset = 0, .anchor = .{ .offset = 0, .lines = false }, .line_offset_snap = 0 };
     yank(document, &clipboard, &cursor);
     try std.testing.expectEqualStrings("H", clipboard.items);
     try std.testing.expect(cursor.offset == 0);
