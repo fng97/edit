@@ -106,8 +106,8 @@ pub fn tick(editor: *Editor, event: Event) error{
     ViewportTooSmall,
     WriteFailed,
 }!bool {
-    // Check the event is valid.
-    switch (event) {
+    // Check the key is valid.
+    if (event == .key) switch (event.key) {
         .ascii => |c| switch (c) {
             0x20...0x7E => {},
             else => std.debug.panic("invalid input ascii ({c})", .{c}),
@@ -118,42 +118,48 @@ pub fn tick(editor: *Editor, event: Event) error{
             else => |c| std.debug.panic("invalid input chord ascii ({c})", .{c}),
         },
         else => {},
+    };
+
+    switch (event) {
+        .resize => |dimensions| {
+            editor.viewport.row_count = dimensions.row_count;
+            editor.viewport.col_count = dimensions.col_count;
+            const cursor_position = position(editor.document.items, editor.cursor.offset);
+            try editor.focus(cursor_position);
+            switch (editor.mode) {
+                // Crop the command text so it still fits on the row with the ':' or '/'  prefix and
+                // the cursor after it.
+                .search, .prompt => |*text| text.shrinkRetainingCapacity(
+                    @min(text.items.len, editor.viewport.col_count -| 2),
+                ),
+                .normal, .insert, .notify, .nosave => {},
+            }
+        },
+        .scroll => |direction| {
+            const document = editor.document.items;
+            const line_number_last = lineNumber(document, @intCast(document.len - 1));
+            const line_number_start = editor.viewport.line_number_start;
+            assert(line_number_start <= line_number_last);
+            editor.viewport.line_number_start = switch (direction) {
+                .up => line_number_start -| scroll_line_count,
+                .down => @min(line_number_start + scroll_line_count, line_number_last),
+            };
+            const cursor_line_number = lineNumber(document, editor.cursor.offset);
+            if (cursor_line_number < editor.viewport.line_number_start) {
+                const count = editor.viewport.line_number_start - cursor_line_number;
+                editor.cursor.move(.down, count, document);
+            } else if (cursor_line_number > editor.viewport.lastLine()) {
+                const count = cursor_line_number - editor.viewport.lastLine();
+                editor.cursor.move(.up, count, document);
+            }
+            assert(lineNumber(document, editor.cursor.offset) >= editor.viewport.line_number_start);
+            assert(lineNumber(document, editor.cursor.offset) <= editor.viewport.lastLine());
+        },
+        .key => {},
     }
 
-    if (event == .resize) {
-        editor.viewport.row_count = event.resize.row_count;
-        editor.viewport.col_count = event.resize.col_count;
-        const cursor_position = position(editor.document.items, editor.cursor.offset);
-        try editor.focus(cursor_position);
-        switch (editor.mode) {
-            // Crop the command text so it still fits on the row with the ':' or '/'  prefix and the
-            // cursor after it.
-            .search, .prompt => |*text| text.shrinkRetainingCapacity(
-                @min(text.items.len, editor.viewport.col_count -| 2),
-            ),
-            .normal, .insert, .notify, .nosave => {},
-        }
-    } else if (event == .scroll) {
-        const document = editor.document.items;
-        const line_number_last = lineNumber(document, @intCast(document.len - 1));
-        const line_number_start = editor.viewport.line_number_start;
-        assert(line_number_start <= line_number_last);
-        editor.viewport.line_number_start = switch (event.scroll) {
-            .up => line_number_start -| scroll_line_count,
-            .down => @min(line_number_start + scroll_line_count, line_number_last),
-        };
-        const cursor_line_number = lineNumber(document, editor.cursor.offset);
-        if (cursor_line_number < editor.viewport.line_number_start) {
-            const count = editor.viewport.line_number_start - cursor_line_number;
-            editor.cursor.move(.down, count, document);
-        } else if (cursor_line_number > editor.viewport.lastLine()) {
-            const count = cursor_line_number - editor.viewport.lastLine();
-            editor.cursor.move(.up, count, document);
-        }
-        assert(lineNumber(document, editor.cursor.offset) >= editor.viewport.line_number_start);
-        assert(lineNumber(document, editor.cursor.offset) <= editor.viewport.lastLine());
-    } else switch (editor.mode) {
-        .normal => switch (event) {
+    if (event == .key) switch (editor.mode) {
+        .normal => switch (event.key) {
             .ascii => |c| switch (c) {
                 'h' => editor.cursor.move(.left, 1, editor.document.items),
                 'l' => editor.cursor.move(.right, 1, editor.document.items),
@@ -335,11 +341,10 @@ pub fn tick(editor: *Editor, event: Event) error{
             .enter,
             .tab,
             => {}, // do nothing
-            .resize, .scroll => unreachable,
         },
         .insert => {
             editor.cursor.anchor = null;
-            switch (event) {
+            switch (event.key) {
                 .escape => editor.mode = .normal,
                 .ascii => |c| insert(&editor.document, &editor.cursor, &editor.dirty, &.{c}) catch {
                     editor.mode = .{ .notify = .insert_would_oom };
@@ -370,12 +375,11 @@ pub fn tick(editor: *Editor, event: Event) error{
                     } else editor.mode = .{ .notify = .insert_would_oom };
                 },
                 .chord => {}, // do nothing
-                .resize, .scroll => unreachable,
             }
         },
         // The cursor is always at the end of the command, so instead of storing it we use
         // `prompt.items.len`.
-        .prompt => |*prompt| switch (event) {
+        .prompt => |*prompt| switch (event.key) {
             .escape => editor.mode = .normal,
             // Keep entering text as long as we've got room in the prompt and on the row.
             .ascii => |c| if (prompt.items.len < prompt.capacity and
@@ -455,14 +459,12 @@ pub fn tick(editor: *Editor, event: Event) error{
                 editor.mode = .{ .notify = .command_not_recognised };
             },
             .tab, .chord => {}, // do nothing
-            .resize, .scroll => unreachable,
         },
-        .notify => switch (event) {
+        .notify => switch (event.key) {
             .enter, .escape => editor.mode = .normal,
             .ascii, .tab, .chord, .backspace => {}, // do nothing
-            .resize, .scroll => unreachable,
         },
-        .nosave => switch (event) {
+        .nosave => switch (event.key) {
             .escape => editor.mode = .normal,
             .ascii => |c| switch (c) {
                 'y' => if (writeFile(
@@ -478,11 +480,10 @@ pub fn tick(editor: *Editor, event: Event) error{
                 else => {}, // do nothing
             },
             .enter, .tab, .chord, .backspace => {}, // do nothing
-            .resize, .scroll => unreachable,
         },
         // FIXME: This duplicates a lot of the prompt logic. Probably time for some prompt
         // abstraction.
-        .search => |*text| switch (event) {
+        .search => |*text| switch (event.key) {
             .escape => editor.mode = .normal,
             // Keep entering text as long as we've got room in the prompt and on the row. The -2
             // below includes -1 for the cursor and -1 for the '/'.
@@ -506,9 +507,8 @@ pub fn tick(editor: *Editor, event: Event) error{
                 editor.mode = .normal;
             },
             .chord, .tab => {}, // do nothing
-            .resize, .scroll => unreachable,
         },
-    }
+    };
 
     // Expensive checks go here.
     if (builtin.mode == .debug or editor.is_test) {
@@ -525,7 +525,7 @@ pub fn tick(editor: *Editor, event: Event) error{
         assert(selection.head < editor.document.items.len);
         assert(selection.tail < editor.document.items.len);
     }
-    if (event == .escape) assert(editor.mode == .normal);
+    if (event == .key and event.key == .escape) assert(editor.mode == .normal);
 
     const cursor_position = position(editor.document.items, editor.cursor.offset);
 
@@ -1857,22 +1857,17 @@ const ViewportDimensions = struct { row_count: u32, col_count: u32 };
 
 pub const Event = union(enum) {
     resize: ViewportDimensions,
-    ascii: u8,
-    chord: struct { ascii: u8, modifiers: Modifiers },
-    backspace,
-    enter,
-    escape,
-    tab,
     scroll: enum { up, down },
+    key: Key,
 
     /// Give a parser action meaning. Returns null for actions that aren't recognised.
     fn decode(action: Parser.Action) ?Event {
         switch (action) {
-            .print => |c| return .{ .ascii = c },
+            .print => |c| return .{ .key = .{ .ascii = c } },
             .execute => |byte| switch (byte) {
-                0x08, 0x7F => return .backspace,
-                0x09 => return .tab,
-                0x0D => return .enter,
+                0x08, 0x7F => return .{ .key = .backspace },
+                0x09 => return .{ .key = .tab },
+                0x0D => return .{ .key = .enter },
                 else => return null,
             },
             .esc_dispatch => return null,
@@ -1893,20 +1888,22 @@ pub const Event = union(enum) {
                 const first = if (0 < csi.params.len) csi.params[0] else return null;
                 switch (csi.final) {
                     'u' => switch (first) {
-                        0x1b => return .escape,
+                        0x1b => return .{ .key = .escape },
                         // Printable ASCII with modifiers. Codepoints must be the lowercase variant.
                         0x20...0x7E => |c| return .{
-                            .chord = .{
-                                .ascii = @intCast(switch (c) {
-                                    // CSI u unicode-key-code must be unshifted (e.g. a not A).
-                                    'A'...'Z' => return null, // discard
-                                    else => c,
-                                }),
-                                // Modifiers may not be present. It defaults to 1 (no
-                                // modifiers). For now ignore events without them.
-                                .modifiers = Modifiers.decode(
-                                    if (1 < csi.params.len) csi.params[1] else return null,
-                                ) orelse return null,
+                            .key = .{
+                                .chord = .{
+                                    .ascii = @intCast(switch (c) {
+                                        // CSI u unicode-key-code must be unshifted (e.g. a not A).
+                                        'A'...'Z' => return null, // discard
+                                        else => c,
+                                    }),
+                                    // Modifiers may not be present. It defaults to 1 (no
+                                    // modifiers). For now ignore events without them.
+                                    .modifiers = Modifiers.decode(
+                                        if (1 < csi.params.len) csi.params[1] else return null,
+                                    ) orelse return null,
+                                },
                             },
                         },
                         else => return null,
@@ -1935,6 +1932,15 @@ pub const Event = union(enum) {
             if (Event.decode(action)) |event| return event;
         }
     }
+};
+
+pub const Key = union(enum) {
+    ascii: u8,
+    chord: struct { ascii: u8, modifiers: Modifiers },
+    backspace,
+    enter,
+    escape,
+    tab,
 };
 
 /// Paul Williams' DEC ANSI parser state machine. See https://vt100.net/emu/dec_ansi_parser.
@@ -2381,20 +2387,20 @@ test "parser: strings are dropped" {
 
 test "event: decode keys" {
     try expectEvents("a~ \x7f\x08\t\r", &.{
-        .{ .ascii = 'a' },
-        .{ .ascii = '~' },
-        .{ .ascii = ' ' },
-        .backspace,
-        .backspace,
-        .tab,
-        .enter,
+        .{ .key = .{ .ascii = 'a' } },
+        .{ .key = .{ .ascii = '~' } },
+        .{ .key = .{ .ascii = ' ' } },
+        .{ .key = .backspace },
+        .{ .key = .backspace },
+        .{ .key = .tab },
+        .{ .key = .enter },
     });
-    try expectEvents("\x1b[27u", &.{.escape});
+    try expectEvents("\x1b[27u", &.{.{ .key = .escape }});
     try expectEvents("\x1b[109;5u", &.{
-        .{ .chord = .{ .ascii = 'm', .modifiers = .{ .ctrl = true } } },
+        .{ .key = .{ .chord = .{ .ascii = 'm', .modifiers = .{ .ctrl = true } } } },
     });
     try expectEvents("\x1b[97;7u", &.{
-        .{ .chord = .{ .ascii = 'a', .modifiers = .{ .alt = true, .ctrl = true } } },
+        .{ .key = .{ .chord = .{ .ascii = 'a', .modifiers = .{ .alt = true, .ctrl = true } } } },
     });
 }
 
@@ -2428,7 +2434,7 @@ test "event: decode skips unsupported sequences" {
             // Other actions.
             "\x1bc" ++ "\x1b]0;title\x07" ++ "\x01" ++ "\x1b[A" ++
             "a",
-        &.{.{ .ascii = 'a' }},
+        &.{.{ .key = .{ .ascii = 'a' } }},
     );
 }
 
@@ -3126,32 +3132,42 @@ pub fn fuzzEditor(ctx: *EditorFuzzContext, smith: anytype) !void {
     try editor.start();
 
     while (!smith.eos()) {
-        const event: Event = switch (smith.value(std.meta.Tag(Event))) {
+        const event: Event = switch (smith.valueWeighted(std.meta.Tag(Event), &.{
+            .value(std.meta.Tag(Event), .resize, 1),
+            .value(std.meta.Tag(Event), .scroll, 1),
+            .value(std.meta.Tag(Event), .key, @typeInfo(Key).@"union".field_names.len),
+        })) {
             .resize => .{
                 .resize = .{
                     .row_count = smith.valueRangeLessThan(u32, row_count_min, row_count_max),
                     .col_count = smith.valueRangeLessThan(u32, col_count_min, col_count_max),
                 },
             },
-            .ascii => .{ .ascii = smith.valueWeighted(u8, &.{.rangeAtMost(u8, 0x20, 0x7E, 1)}) },
-            .chord => .{
-                .chord = .{
-                    .ascii = smith.valueWeighted(u8, &.{
-                        .rangeLessThan(u8, 0x20, 'A', 1),
-                        .rangeAtMost(u8, 'Z' + 1, 0x7E, 1),
-                    }),
-                    .modifiers = smith.value(Modifiers),
+            .scroll => .{ .scroll = smith.value(@FieldType(Event, "scroll")) },
+            .key => .{
+                .key = switch (smith.value(std.meta.Tag(Key))) {
+                    .ascii => .{
+                        .ascii = smith.valueWeighted(u8, &.{.rangeAtMost(u8, 0x20, 0x7E, 1)}),
+                    },
+                    .chord => .{
+                        .chord = .{
+                            .ascii = smith.valueWeighted(u8, &.{
+                                .rangeLessThan(u8, 0x20, 'A', 1),
+                                .rangeAtMost(u8, 'Z' + 1, 0x7E, 1),
+                            }),
+                            .modifiers = smith.value(Modifiers),
+                        },
+                    },
+                    inline .backspace, .enter, .escape, .tab => |tag| tag,
                 },
             },
-            .scroll => .{ .scroll = smith.value(@FieldType(Event, "scroll")) },
-            inline .backspace, .enter, .escape, .tab => |tag| tag,
         };
 
         const alive = try editor.tick(event);
         if (!alive) {
             // We only ever exit the editor from the command prompt or, if we tried to exit without
             // saving, the confirmation prompt.
-            assert(event == .enter or event.ascii == 'y' or event.ascii == 'n');
+            assert(event.key == .enter or event.key.ascii == 'y' or event.key.ascii == 'n');
             return;
         }
 
