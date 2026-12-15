@@ -45,6 +45,8 @@ mode: union(enum) {
         formatting_would_oom,
         formatting_would_invalidate,
         save_failed,
+        paste_invalid_character,
+        paste_too_long,
     },
     prompt: std.ArrayList(u8),
     nosave, // tried to exit with unsaved changes
@@ -139,6 +141,55 @@ pub fn tick(editor: *Editor, event: Event) error{WriteFailed}!bool {
             }
             assert(lineNumber(document, editor.cursor.offset) >= editor.viewport.line_number_start);
             assert(lineNumber(document, editor.cursor.offset) <= editor.viewport.lastLine());
+        },
+        .paste => |text_raw| paste: {
+            const text = text_raw orelse {
+                editor.mode = .{ .notify = .paste_too_long };
+                break :paste;
+            };
+            var cleaned: std.Io.Writer = .fixed(editor.scratch_buffer);
+            for (text, 0..) |c, i| {
+                (switch (c) {
+                    '\t' => cleaned.writeAll("    "),
+                    '\r' => cleaned.writeByte('\n'),
+                    '\n' => if (i > 0 and text[i - 1] == '\r') {} else cleaned.writeByte('\n'),
+                    0x20...0x7E => cleaned.writeByte(c),
+                    else => {
+                        editor.mode = .{ .notify = .paste_invalid_character };
+                        break :paste;
+                    },
+                }) catch {
+                    editor.mode = .{ .notify = .insert_would_oom };
+                    break :paste;
+                };
+            }
+            switch (editor.mode) {
+                .normal => paste(
+                    &editor.document,
+                    cleaned.buffered(),
+                    null,
+                    editor.scratch_buffer,
+                    &editor.cursor,
+                    &editor.dirty,
+                ) catch {
+                    editor.mode = .{ .notify = .insert_would_oom };
+                },
+                .insert => if (cleaned.end != 0) insert(
+                    &editor.document,
+                    &editor.cursor,
+                    &editor.dirty,
+                    cleaned.buffered(),
+                ) catch {
+                    editor.mode = .{ .notify = .insert_would_oom };
+                },
+                .prompt, .search => |*input| {
+                    const line = std.mem.sliceTo(cleaned.buffered(), '\n');
+                    input.appendSliceAssumeCapacity(
+                        line[0..@min(line.len, input.capacity - input.items.len)],
+                    );
+                },
+                .notify, .nosave => {},
+            }
         },
         .key => {},
     }
@@ -257,30 +308,27 @@ pub fn tick(editor: *Editor, event: Event) error{WriteFailed}!bool {
                 ),
                 ':' => editor.mode = .{ .prompt = .initBuffer(editor.prompt_buffer) },
                 'y' => yank(editor.document.items, &editor.clipboard, &editor.cursor),
-                // Yank the lines covered by the selection or, without one, the cursor's line.
-                // The cursor stays where it is.
-                'Y' => {
-                    const anchor_offset = if (editor.cursor.anchor) |anchor|
-                        anchor.offset
+                // Yank/delete to the system clipboard.
+                'Y', 'D' => {
+                    const document = editor.document.items;
+                    try editor.writer.writeAll("\x1b]52;c;");
+                    try std.base64.standard.Encoder.encodeWriter(
+                        editor.writer,
+                        if (editor.cursor.selection(document)) |selection|
+                            selection.slice(document)
+                        else
+                            document[editor.cursor.offset..][0..1],
+                    );
+                    try editor.writer.writeAll("\x1b\\");
+                    if (c == 'Y')
+                        yank(document, null, &editor.cursor)
                     else
-                        editor.cursor.offset;
-                    var lines = editor.cursor;
-                    lines.anchor = .{ .offset = anchor_offset, .lines = true };
-                    yankInner(editor.document.items, &editor.clipboard, lines);
-                    editor.cursor.anchor = null;
-                },
-                // Delete the lines covered by the selection or, without one, the cursor's line.
-                'D' => {
-                    const anchor_offset = if (editor.cursor.anchor) |anchor|
-                        anchor.offset
-                    else
-                        editor.cursor.offset;
-                    editor.cursor.anchor = .{ .offset = anchor_offset, .lines = true };
-                    delete(&editor.document, &editor.clipboard, &editor.cursor, &editor.dirty);
+                        delete(&editor.document, null, &editor.cursor, &editor.dirty);
                 },
                 // 'P' => {}, // TODO: paste before
                 'p' => paste(
                     &editor.document,
+                    editor.clipboard.items,
                     &editor.clipboard,
                     editor.scratch_buffer,
                     &editor.cursor,
@@ -1325,52 +1373,51 @@ test insert {
     try std.testing.expectEqualStrings("zax\nybc\ndefg\nxy\n", document.items);
 }
 
+/// Paste `text` over the selection, or at the cursor if there is none. The replaced selection goes
+/// to `clipboard` if one is given.
 fn paste(
     document: *std.ArrayList(u8),
-    clipboard: *std.ArrayList(u8),
+    text: []const u8,
+    clipboard: ?*std.ArrayList(u8),
     scratch_buffer: []u8,
     cursor: *Cursor,
     dirty: *bool,
 ) error{FileTooLong}!void {
     // Any selection must fit in the clipboard and scratch buffer.
-    assert(clipboard.capacity >= document.capacity);
+    if (clipboard) |c| assert(c.capacity >= document.capacity);
     assert(scratch_buffer.len >= document.capacity);
 
-    if (clipboard.items.len == 0) return;
+    if (text.len == 0) return;
 
-    // If there is a selection, pasting swaps the clipboard contents with the selection.
     if (cursor.selection(document.items)) |selection| {
         // Save selection in scratch until it can be copied to the clipboard.
         var scratch: std.ArrayList(u8) = .initBuffer(scratch_buffer);
-        scratch.appendSliceAssumeCapacity(selection.slice(document.items));
+        if (clipboard != null) scratch.appendSliceAssumeCapacity(selection.slice(document.items));
 
-        // Replace the selection with what's in the current clipboard. Move the cursor to the end
-        // of what we just pasted.
-        try replace(document, dirty, selection.head, selection.size(), clipboard.items);
-        cursor.update(
-            document.items,
-            @intCast(selection.head + clipboard.items.len - 1),
-            .snap_update,
-        );
+        // Replace the selection with the text. Move the cursor to the end of what we just pasted.
+        try replace(document, dirty, selection.head, selection.size(), text);
+        cursor.update(document.items, @intCast(selection.head + text.len - 1), .snap_update);
         cursor.anchor = null;
 
-        clipboard.clearRetainingCapacity();
-        clipboard.appendSliceAssumeCapacity(scratch.items);
-        assert(clipboard.items.len == selection.size());
+        if (clipboard) |c| {
+            c.clearRetainingCapacity();
+            c.appendSliceAssumeCapacity(scratch.items);
+            assert(c.items.len == selection.size());
+        }
         assert(cursor.anchor == null);
         return;
     }
 
     const len_before = document.items.len;
-    if (clipboard.last() == '\n') { // line-wise paste
-        // Clipboard ends in a newline: treat it as whole lines and paste them below the cursor's
+    if (text[text.len - 1] == '\n') { // line-wise paste
+        // Text ends in a newline: treat it as whole lines and paste them below the cursor's
         // line. On the last line the offset is the document size, an insertion after the trailing
         // newline.
         const offset = lineTail(document.items, cursor.offset) + 1;
-        try replace(document, dirty, offset, 0, clipboard.items);
+        try replace(document, dirty, offset, 0, text);
         // Cursor on the last pasted line, after its indentation, so pasting again appends below
         // the whole block rather than splitting it. The last pasted byte is that line's newline.
-        const line_head = lineHead(document.items, @intCast(offset + clipboard.items.len - 1));
+        const line_head = lineHead(document.items, @intCast(offset + text.len - 1));
         cursor.update(
             document.items,
             line_head + lineIndentation(document.items, line_head),
@@ -1381,11 +1428,11 @@ fn paste(
         // newline so we're not inserting on the next line. Don't move the cursor until the paste
         // has succeeded so that it's untouched on error.
         const offset = cursor.offset + @intFromBool(document.items[cursor.offset] != '\n');
-        try replace(document, dirty, offset, 0, clipboard.items);
+        try replace(document, dirty, offset, 0, text);
         // Cursor on the last pasted byte, same as when pasting over a selection.
-        cursor.update(document.items, @intCast(offset + clipboard.items.len - 1), .snap_update);
+        cursor.update(document.items, @intCast(offset + text.len - 1), .snap_update);
     }
-    assert(document.items.len == len_before + clipboard.items.len);
+    assert(document.items.len == len_before + text.len);
 }
 
 test paste {
@@ -1401,14 +1448,14 @@ test paste {
 
     // Empty clipboard does nothing.
     cursor = .{ .offset = 4, .anchor = null, .line_offset_snap = 4 };
-    try paste(&document, &clipboard, &scratch_buffer, &cursor, &dirty);
+    try paste(&document, clipboard.items, &clipboard, &scratch_buffer, &cursor, &dirty);
     try std.testing.expectEqualStrings(document_original, document.items);
     try std.testing.expectEqual(4, cursor.offset);
     try std.testing.expect(!dirty);
 
     // Paste after the cursor. Cursor ends on the last pasted byte.
     clipboard.appendSliceAssumeCapacity("Hello");
-    try paste(&document, &clipboard, &scratch_buffer, &cursor, &dirty);
+    try paste(&document, clipboard.items, &clipboard, &scratch_buffer, &cursor, &dirty);
     try std.testing.expectEqualStrings("Hello", clipboard.items);
     try std.testing.expectEqualStrings(
         "HelloHello, world!\n  All your codebase are belong to us.\n",
@@ -1422,7 +1469,7 @@ test paste {
     // Paste over a selection (cursor at the head). Clipboard and selection swap.
     dirty = false;
     cursor = .{ .offset = 0, .anchor = .{ .offset = 9, .lines = false }, .line_offset_snap = 0 };
-    try paste(&document, &clipboard, &scratch_buffer, &cursor, &dirty);
+    try paste(&document, clipboard.items, &clipboard, &scratch_buffer, &cursor, &dirty);
     try std.testing.expectEqualStrings(document_original, document.items);
     try std.testing.expectEqualStrings("HelloHello", clipboard.items);
     try std.testing.expect(dirty);
@@ -1432,7 +1479,7 @@ test paste {
 
     // Paste over a selection (cursor at the tail).
     cursor = .{ .offset = 4, .anchor = .{ .offset = 0, .lines = false }, .line_offset_snap = 4 };
-    try paste(&document, &clipboard, &scratch_buffer, &cursor, &dirty);
+    try paste(&document, clipboard.items, &clipboard, &scratch_buffer, &cursor, &dirty);
     try std.testing.expectEqualStrings(
         "HelloHello, world!\n  All your codebase are belong to us.\n",
         document.items,
@@ -1442,9 +1489,21 @@ test paste {
     try std.testing.expectEqual(null, cursor.anchor);
     try std.testing.expectEqual(9, cursor.line_offset_snap);
 
+    cursor = .{ .offset = 4, .anchor = .{ .offset = 9, .lines = false }, .line_offset_snap = 4 };
+    try paste(&document, "o", null, &scratch_buffer, &cursor, &dirty);
+    try std.testing.expectEqualStrings(
+        "Hello, world!\n  All your codebase are belong to us.\n",
+        document.items,
+    );
+    try std.testing.expectEqualStrings("Hello", clipboard.items);
+    try std.testing.expectEqual(4, cursor.offset);
+    try std.testing.expectEqual(null, cursor.anchor);
+
+    try paste(&document, "Hello", null, &scratch_buffer, &cursor, &dirty);
+
     // Paste on a newline inserts before it rather than on the next line.
     cursor = .{ .offset = 18, .anchor = null, .line_offset_snap = 18 };
-    try paste(&document, &clipboard, &scratch_buffer, &cursor, &dirty);
+    try paste(&document, clipboard.items, &clipboard, &scratch_buffer, &cursor, &dirty);
     try std.testing.expectEqualStrings(
         "HelloHello, world!Hello\n  All your codebase are belong to us.\n",
         document.items,
@@ -1466,7 +1525,7 @@ test paste {
         },
         .line_offset_snap = 0,
     };
-    try paste(&document, &clipboard, &scratch_buffer, &cursor, &dirty);
+    try paste(&document, clipboard.items, &clipboard, &scratch_buffer, &cursor, &dirty);
     try std.testing.expectEqualStrings(document_original, clipboard.items);
     try std.testing.expectEqualStrings(document_original, document.items);
     try std.testing.expect(dirty);
@@ -1482,7 +1541,7 @@ test paste {
     var cursor_before = cursor;
     try std.testing.expectError(
         error.FileTooLong,
-        paste(&document, &clipboard, &scratch_buffer, &cursor, &dirty),
+        paste(&document, clipboard.items, &clipboard, &scratch_buffer, &cursor, &dirty),
     );
     try std.testing.expectEqualStrings(document_original, document.items);
     try std.testing.expectEqualStrings("0123456789abc", clipboard.items);
@@ -1495,7 +1554,7 @@ test paste {
     cursor_before = cursor;
     try std.testing.expectError(
         error.FileTooLong,
-        paste(&document, &clipboard, &scratch_buffer, &cursor, &dirty),
+        paste(&document, clipboard.items, &clipboard, &scratch_buffer, &cursor, &dirty),
     );
     try std.testing.expectEqualStrings(document_original, document.items);
     try std.testing.expectEqualStrings("0123456789abcd", clipboard.items);
@@ -1507,7 +1566,7 @@ test paste {
     clipboard.clearRetainingCapacity();
     clipboard.appendSliceAssumeCapacity("  foo\nbar\n");
     cursor = .{ .offset = 4, .anchor = null, .line_offset_snap = 4 };
-    try paste(&document, &clipboard, &scratch_buffer, &cursor, &dirty);
+    try paste(&document, clipboard.items, &clipboard, &scratch_buffer, &cursor, &dirty);
     try std.testing.expectEqualStrings(
         "Hello, world!\n  foo\nbar\n  All your codebase are belong to us.\n",
         document.items,
@@ -1521,7 +1580,7 @@ test paste {
     document.clearRetainingCapacity();
     document.appendSliceAssumeCapacity(document_original);
     cursor = .{ .offset = 13, .anchor = null, .line_offset_snap = 13 };
-    try paste(&document, &clipboard, &scratch_buffer, &cursor, &dirty);
+    try paste(&document, clipboard.items, &clipboard, &scratch_buffer, &cursor, &dirty);
     try std.testing.expectEqualStrings(
         "Hello, world!\n  foo\nbar\n  All your codebase are belong to us.\n",
         document.items,
@@ -1534,7 +1593,7 @@ test paste {
     clipboard.clearRetainingCapacity();
     clipboard.appendSliceAssumeCapacity("bar\n");
     cursor = .{ .offset = 20, .anchor = null, .line_offset_snap = 6 };
-    try paste(&document, &clipboard, &scratch_buffer, &cursor, &dirty);
+    try paste(&document, clipboard.items, &clipboard, &scratch_buffer, &cursor, &dirty);
     try std.testing.expectEqualStrings(document_original ++ "bar\n", document.items);
     try std.testing.expectEqual(document_original.len, cursor.offset);
     try std.testing.expectEqual(0, cursor.line_offset_snap);
@@ -1543,7 +1602,7 @@ test paste {
     clipboard.clearRetainingCapacity();
     clipboard.appendSliceAssumeCapacity("\n");
     cursor = .{ .offset = 0, .anchor = null, .line_offset_snap = 0 };
-    try paste(&document, &clipboard, &scratch_buffer, &cursor, &dirty);
+    try paste(&document, clipboard.items, &clipboard, &scratch_buffer, &cursor, &dirty);
     try std.testing.expectEqualStrings(
         "Hello, world!\n\n  All your codebase are belong to us.\nbar\n",
         document.items,
@@ -1560,16 +1619,84 @@ test paste {
     const document_before = document.items.len;
     try std.testing.expectError(
         error.FileTooLong,
-        paste(&document, &clipboard, &scratch_buffer, &cursor, &dirty),
+        paste(&document, clipboard.items, &clipboard, &scratch_buffer, &cursor, &dirty),
     );
     try std.testing.expectEqual(document_before, document.items.len);
     try std.testing.expectEqual(cursor_before, cursor);
     try std.testing.expect(!dirty);
 }
 
+test "system clipboard" {
+    var document_buffer: [32]u8 = undefined;
+    var clipboard_buffer: [document_buffer.len]u8 = undefined;
+    var scratch_buffer: [document_buffer.len]u8 = undefined;
+    var prompt_buffer: [8]u8 = undefined;
+    var search_buffer: [prompt_buffer.len]u8 = undefined;
+    var output: [1024]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&output);
+    var file_reader: std.Io.Reader = .fixed("  ab\n");
+    var editor: Editor = try .init(.{
+        .io = .failing,
+        .buffers = .{
+            .document = &document_buffer,
+            .clipboard = &clipboard_buffer,
+            .scratch = &scratch_buffer,
+            .prompt = &prompt_buffer,
+            .search = &search_buffer,
+        },
+        .file_path = "",
+        .file_reader = &file_reader,
+        .writer = &writer,
+        .col_count = 0,
+        .row_count = 0,
+        .cursor_line_number = 0,
+        .cursor_line_offset = 4,
+        .is_test = true,
+    });
+    editor.clipboard.appendSliceAssumeCapacity("local");
+
+    _ = try editor.tick(.{ .key = .{ .ascii = 'i' } });
+    _ = try editor.tick(.{ .paste = "x\r\n\ty\rz" });
+    try std.testing.expectEqualStrings("  abx\n    y\nz\n", editor.document.items);
+    _ = try editor.tick(.{ .paste = "" });
+    _ = try editor.tick(.{ .paste = "a\x1b" });
+    try std.testing.expectEqual(.paste_invalid_character, editor.mode.notify);
+    _ = try editor.tick(.{ .paste = null });
+    try std.testing.expectEqual(.paste_too_long, editor.mode.notify);
+    _ = try editor.tick(.{ .paste = "\t\t\t\t\t\t\t\t\t" });
+    try std.testing.expectEqual(.insert_would_oom, editor.mode.notify);
+    try std.testing.expectEqualStrings("  abx\n    y\nz\n", editor.document.items);
+
+    _ = try editor.tick(.{ .key = .escape });
+    _ = try editor.tick(.{ .key = .{ .ascii = 'V' } });
+    _ = try editor.tick(.{ .key = .{ .ascii = 'g' } });
+    _ = try editor.tick(.{ .paste = "c" });
+    try std.testing.expectEqualStrings("c\n", editor.document.items);
+    _ = try editor.tick(.{ .paste = "d\n" });
+    try std.testing.expectEqualStrings("c\nd\n", editor.document.items);
+
+    _ = try editor.tick(.{ .key = .{ .ascii = ':' } });
+    _ = try editor.tick(.{ .paste = "12345\nx" });
+    _ = try editor.tick(.{ .paste = "6789" });
+    try std.testing.expectEqualStrings("12345678", editor.mode.prompt.items);
+    _ = try editor.tick(.{ .key = .escape });
+
+    const frame = "\x1b[?2026h\x1b[2J\x1b[H\x1b[?2026l";
+    _ = try editor.tick(.{ .key = .{ .ascii = 'V' } });
+    writer.end = 0;
+    _ = try editor.tick(.{ .key = .{ .ascii = 'Y' } });
+    try std.testing.expectEqualStrings("\x1b]52;c;ZAo=\x1b\\" ++ frame, writer.buffered());
+    try std.testing.expectEqual(null, editor.cursor.anchor);
+    writer.end = 0;
+    _ = try editor.tick(.{ .key = .{ .ascii = 'D' } });
+    try std.testing.expectEqualStrings("\x1b]52;c;ZA==\x1b\\" ++ frame, writer.buffered());
+    try std.testing.expectEqualStrings("c\n\n", editor.document.items);
+    try std.testing.expectEqualStrings("local", editor.clipboard.items);
+}
+
 fn delete(
     document: *std.ArrayList(u8),
-    clipboard: *std.ArrayList(u8),
+    clipboard: ?*std.ArrayList(u8),
     cursor: *Cursor,
     dirty: *bool,
 ) void {
@@ -1577,7 +1704,7 @@ fn delete(
     var cursor_offset = cursor.head(document.items);
     const len_before = document.items.len;
 
-    yankInner(document.items, clipboard, cursor.*);
+    if (clipboard) |c| yankInner(document.items, c, cursor.*);
 
     // Delete from the head of the selection or, without a selection, the byte under the cursor.
     const size: u32 = if (cursor.selection(document.items)) |selection| selection.size() else 1;
@@ -1604,7 +1731,7 @@ fn delete(
     } else cursor.update(document.items, cursor_offset, .snap_update);
 
     assert(cursor.offset < document.items.len);
-    assert(clipboard.items.len == size);
+    if (clipboard) |c| assert(c.items.len == size);
     // The document size is either size less or that plus one if a newline was added.
     assert(document.items.len == len_before - size or document.items.len == len_before - size + 1);
 }
@@ -1742,10 +1869,10 @@ fn yankInner(document: []const u8, clipboard: *std.ArrayList(u8), cursor: Cursor
         clipboard.appendAssumeCapacity(document[cursor.offset]);
 }
 
-fn yank(document: []const u8, clipboard: *std.ArrayList(u8), cursor: *Cursor) void {
+fn yank(document: []const u8, clipboard: ?*std.ArrayList(u8), cursor: *Cursor) void {
     // If it's a selection, snap cursor to head after yank.
     const cursor_offset = cursor.head(document);
-    yankInner(document, clipboard, cursor.*);
+    if (clipboard) |c| yankInner(document, c, cursor.*);
     cursor.anchor = null; // unselect
     cursor.update(document, cursor_offset, .snap_update);
 }
@@ -1826,6 +1953,7 @@ pub const Event = union(enum) {
     resize: ViewportDimensions,
     scroll: enum { up, down },
     key: Key,
+    paste: ?[]const u8,
 
     /// Give a parser action meaning. Returns null for actions that aren't recognised.
     fn decode(action: Parser.Action) ?Event {
@@ -1838,6 +1966,7 @@ pub const Event = union(enum) {
                 else => return null,
             },
             .esc_dispatch => return null,
+            .paste => |text| return .{ .paste = text },
             .csi_dispatch => |csi| {
                 if (csi.private_marker == '<' and csi.intermediates.len == 0 and
                     csi.final == 'M' and csi.params.len == 3)
@@ -1923,12 +2052,14 @@ pub const Key = union(enum) {
 pub const Parser = struct {
     param_buffer: [16]u32 = undefined,
     intermediate_buffer: [2]u8 = undefined,
+    paste_buffer: []u8,
 
     const Action = union(enum) {
         print: u8,
         execute: u8,
         esc_dispatch: Esc,
         csi_dispatch: Csi,
+        paste: ?[]const u8,
     };
 
     /// Slices point into the parser and are valid until the next call to `next`.
@@ -2086,7 +2217,28 @@ pub const Parser = struct {
                         },
                         // Private only valid as first byte.
                         0x3C...0x3F => continue :state .csi_ignore,
-                        0x40...0x7E => return .{ // final byte
+                        0x40...0x7E => return if (private == null and byte == '~' and // final byte
+                            std.mem.eql(u32, params.items, &.{200}))
+                        paste: {
+                            const end = "\x1b[201~";
+                            var size: usize = 0;
+                            var matched: usize = 0;
+                            while (matched < end.len) : (size += 1) {
+                                const b = try reader.takeByte();
+                                if (size < parser.paste_buffer.len) parser.paste_buffer[size] = b;
+                                matched = if (b == end[matched])
+                                    matched + 1
+                                else
+                                    @intFromBool(b == end[0]);
+                            }
+                            const text_size = size - end.len;
+                            break :paste .{
+                                .paste = if (text_size <= parser.paste_buffer.len)
+                                    parser.paste_buffer[0..text_size]
+                                else
+                                    null,
+                            };
+                        } else .{
                             .csi_dispatch = .{
                                 .private_marker = private,
                                 .params = params.items,
@@ -2133,7 +2285,8 @@ pub const Parser = struct {
 /// checked as it's produced, since its slices are only valid until the next call.
 fn expectActions(input: []const u8, expected: []const Parser.Action) !void {
     var reader: std.Io.Reader = .fixed(input);
-    var parser: Parser = .{};
+    var paste_buffer: [8]u8 = undefined;
+    var parser: Parser = .{ .paste_buffer = &paste_buffer };
     for (expected) |expected_action| {
         try std.testing.expectEqualDeep(expected_action, try parser.next(&reader));
     }
@@ -2143,12 +2296,13 @@ fn expectActions(input: []const u8, expected: []const Parser.Action) !void {
 /// Check the events decoded from the input. Actions that aren't events are skipped.
 fn expectEvents(input: []const u8, expected: []const Event) !void {
     var reader: std.Io.Reader = .fixed(input);
-    var parser: Parser = .{};
+    var paste_buffer: [8]u8 = undefined;
+    var parser: Parser = .{ .paste_buffer = &paste_buffer };
     for (expected) |expected_event| {
         const event = while (true) {
             if (Event.decode(try parser.next(&reader))) |event| break event;
         };
-        try std.testing.expectEqual(expected_event, event);
+        try std.testing.expectEqualDeep(expected_event, event);
     }
     while (true) {
         const action = parser.next(&reader) catch |err| switch (err) {
@@ -2353,6 +2507,36 @@ test "parser: strings are dropped" {
     try expectActions("\x1b_Gi=1;OK", &.{});
 }
 
+test "parser: bracketed paste" {
+    try expectActions("\x1b[200~ab\x1b[201~c", &.{ .{ .paste = "ab" }, .{ .print = 'c' } });
+    try expectActions("\x1b[200~\x1b[201~", &.{.{ .paste = "" }});
+    try expectActions("\x1b[200~\r\x1b[A\x07\x1b\x1b[201~", &.{
+        .{ .paste = "\r\x1b[A\x07\x1b" },
+    });
+    try expectActions("\x1b[200~\x1b[201x\x1b[201~", &.{.{ .paste = "\x1b[201x" }});
+    try expectActions("\x1b[200~12345678\x1b[201~", &.{.{ .paste = "12345678" }});
+    try expectActions("\x1b[200~123456789\x1b[201~a", &.{ .{ .paste = null }, .{ .print = 'a' } });
+    try expectActions("\x1b[200;1~", &.{testCsi(.{ .params = &.{ 200, 1 }, .final = '~' })});
+    try expectActions("\x1b[200~ab\x1b[201", &.{});
+
+    var buffer: [4]u8 = undefined;
+    var reader: std.testing.Reader = .init(&buffer, &.{
+        .{ .buffer = "\x1b[20" },
+        .{ .buffer = "0~ab\x1b[" },
+        .{ .buffer = "201~c" },
+    });
+    var paste_buffer: [8]u8 = undefined;
+    var parser: Parser = .{ .paste_buffer = &paste_buffer };
+    try std.testing.expectEqualDeep(
+        Parser.Action{ .paste = "ab" },
+        try parser.next(&reader.interface),
+    );
+    try std.testing.expectEqualDeep(
+        Parser.Action{ .print = 'c' },
+        try parser.next(&reader.interface),
+    );
+}
+
 test "event: decode keys" {
     try expectEvents("a~ \x7f\x08\t\r", &.{
         .{ .key = .{ .ascii = 'a' } },
@@ -2390,6 +2574,13 @@ test "event: decode scroll" {
     });
 }
 
+test "event: decode paste" {
+    try expectEvents("\x1b[200~ab\x1b[201~" ++ "\x1b[200~123456789\x1b[201~", &.{
+        .{ .paste = "ab" },
+        .{ .paste = null },
+    });
+}
+
 test "event: decode skips unsupported sequences" {
     try expectEvents(
         // KKP key codes must be unshifted (a not A).
@@ -2410,21 +2601,38 @@ test "event: decode skips unsupported sequences" {
 }
 
 const ParserFuzzCtx = struct {
-    parser: Parser = .{},
+    paste_buffer: [32]u8 = undefined,
     input_buffer: [128]u8 = undefined,
 };
 
 fn fuzzParser(ctx: *ParserFuzzCtx, smith: *std.testing.Smith) !void {
     @disableInstrumentation();
 
-    const parser = &ctx.parser;
+    var parser: Parser = .{ .paste_buffer = &ctx.paste_buffer };
     const input_buffer = &ctx.input_buffer;
 
-    // Garbage followed by a valid sequence.
-    const resync = "\x1b[97;5u";
-    const garbage_size = smith.slice(input_buffer[0 .. input_buffer.len - resync.len]);
-    @memcpy(input_buffer[garbage_size..][0..resync.len], resync);
-    var reader: std.Io.Reader = .fixed(input_buffer[0 .. garbage_size + resync.len]);
+    // Garbage followed by a valid sequence, optionally inside a paste.
+    const paste_start = "\x1b[200~";
+    const paste_end = "\x1b[201~";
+    const resync = paste_end ++ "\x1b[97;5u";
+    const pasting = smith.value(bool);
+    const garbage_head = if (pasting) paste_start.len else 0;
+    @memcpy(input_buffer[0..garbage_head], paste_start[0..garbage_head]);
+    const garbage_size =
+        smith.slice(input_buffer[garbage_head .. input_buffer.len - resync.len]);
+    const input = input_buffer[0 .. garbage_head + garbage_size + resync.len];
+    @memcpy(input[input.len - resync.len ..], resync);
+    var reader: std.Io.Reader = .fixed(input);
+
+    if (pasting) {
+        const text_size = std.mem.find(u8, input[garbage_head..], paste_end).?;
+        try std.testing.expectEqualDeep(Parser.Action{
+            .paste = if (text_size <= ctx.paste_buffer.len)
+                input[garbage_head..][0..text_size]
+            else
+                null,
+        }, try parser.next(&reader));
+    }
 
     var resynced = false;
     while (true) {
@@ -2451,6 +2659,8 @@ fn fuzzParser(ctx: *ParserFuzzCtx, smith: *std.testing.Smith) !void {
                     try std.testing.expect(byte >= 0x20 and byte <= 0x2F);
                 try std.testing.expect(csi.final >= 0x40 and csi.final <= 0x7E);
             },
+            .paste => |text| if (text) |t|
+                try std.testing.expect(std.mem.find(u8, t, paste_end) == null),
         }
         _ = Event.decode(action); // any action can be decoded
         // The valid sequence is parsed whatever state the garbage left the parser in.
@@ -3046,6 +3256,7 @@ pub const EditorFuzzCtx = struct {
     buffers: Buffers,
     file_buffer: [file_size_max]u8 = undefined,
     file_path_buffer: [file_path_size_max]u8 = undefined,
+    paste_buffer: [file_size_max]u8 = undefined,
 };
 
 pub fn fuzzEditor(ctx: *EditorFuzzCtx, smith: anytype) !void {
@@ -3091,6 +3302,7 @@ pub fn fuzzEditor(ctx: *EditorFuzzCtx, smith: anytype) !void {
             .value(std.meta.Tag(Event), .resize, 1),
             .value(std.meta.Tag(Event), .scroll, 1),
             .value(std.meta.Tag(Event), .key, @typeInfo(Key).@"union".field_names.len),
+            .value(std.meta.Tag(Event), .paste, 1),
         })) {
             .resize => .{
                 .resize = .{
@@ -3099,6 +3311,24 @@ pub fn fuzzEditor(ctx: *EditorFuzzCtx, smith: anytype) !void {
                 },
             },
             .scroll => .{ .scroll = smith.value(@FieldType(Event, "scroll")) },
+            .paste => .{
+                .paste = if (smith.valueWeighted(bool, &.{
+                    .value(bool, false, 1),
+                    .value(bool, true, 7),
+                })) text: {
+                    const paste_size_max = ctx.paste_buffer.len;
+                    const paste_size = smith.valueRangeAtMost(u32, 0, paste_size_max);
+                    const text = ctx.paste_buffer[0..paste_size];
+                    smith.bytesWeighted(text, &.{
+                        .rangeAtMost(u8, 0x00, 0xFF, 1),
+                        .rangeAtMost(u8, 0x20, 0x7E, 512),
+                        .value(u8, '\n', 4096),
+                        .value(u8, '\r', 1024),
+                        .value(u8, '\t', 1024),
+                    });
+                    break :text text;
+                } else null,
+            },
             .key => .{
                 .key = switch (smith.value(std.meta.Tag(Key))) {
                     .ascii => .{
@@ -3292,6 +3522,6 @@ test "handle reader failures" {
     var buffer: [1]u8 = undefined;
     var reader: std.Io.Reader = .failing; // borrow failing logic
     reader.buffer = &buffer; // but give it a real buffer so we get an error instead of unreachable
-    var parser: Parser = .{};
+    var parser: Parser = .{ .paste_buffer = &.{} };
     try std.testing.expectError(error.ReadFailed, Event.next(&parser, &reader));
 }

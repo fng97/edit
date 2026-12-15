@@ -14,11 +14,13 @@ const terminal_init =
     // https://gist.github.com/rockorager/e695fb2924d36b2bcf1fff4a3704bd83.
     "\x1b[?2048h" ++
     // Enable mouse reporting in SGR mode for scroll updates.
-    "\x1b[?1000h\x1b[?1006h";
+    "\x1b[?1000h\x1b[?1006h" ++
+    "\x1b[?2004h";
 const terminal_deinit =
     "\x1b[?2026l" ++ // end synchronised update, in case we crashed mid-render
     "\x1b[0m" ++ // reset colours, in case we crashed mid-render
     "\x1b[?25h" ++ // show cursor
+    "\x1b[?2004l" ++
     "\x1b[?1006l\x1b[?1000l" ++ // disable mouse reporting
     "\x1b[?2048l" ++ // disable in-band resize notifications
     "\x1b[<u" ++ // pop KKP flags
@@ -95,15 +97,17 @@ pub fn main(init: std.process.Init) !void {
     defer stdout.writeStreamingAll(io, terminal_deinit) catch {};
     try stdout.writeStreamingAll(io, terminal_init);
 
-    var parser: Editor.Parser = .{};
+    const file_size_max = 1 * 1024 * 1024; // 1 MiB
+
+    const paste_buffer = try allocator.alloc(u8, file_size_max);
+    defer allocator.free(paste_buffer);
+    var parser: Editor.Parser = .{ .paste_buffer = paste_buffer };
     const dimensions = switch (try Editor.Event.next(&parser, reader)) {
         .resize => |dimensions| dimensions,
         else => return error.FirstEventMustBeResize,
     };
 
-    const buffers: Editor.Buffers = try .alloc(allocator, .{
-        .file_size_max = 1 * 1024 * 1024, // 1 MiB
-    });
+    const buffers: Editor.Buffers = try .alloc(allocator, .{ .file_size_max = file_size_max });
     defer buffers.free(allocator);
 
     const file = try std.Io.Dir.cwd().openFile(io, file_path, .{});
