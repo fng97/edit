@@ -983,6 +983,9 @@ fn formatDocument(
     FormattingWouldInvalidateDocument,
     OutOfMemory,
 }!void {
+    const cursor_before = cursor.*;
+    errdefer assert(std.meta.eql(cursor.*, cursor_before));
+
     const formatted = blk: {
         if (is_test) break :blk try formatDocumentWithTestFormatter(document.items, scratch_buffer);
 
@@ -1242,6 +1245,15 @@ fn replace(
     };
     const size_new = document.items.len - size + text.len + @intFromBool(newline_needed);
 
+    const len_before = document.items.len;
+    const hash_before = std.hash.Wyhash.hash(0, document.items);
+    const dirty_before = dirty.*;
+    errdefer {
+        assert(document.items.len == len_before);
+        assert(std.hash.Wyhash.hash(0, document.items) == hash_before);
+        assert(dirty.* == dirty_before);
+    }
+
     if (size_new > document.capacity) return error.FileTooLong;
     document.replaceRangeAssumeCapacity(offset, size, text);
     if (newline_needed) document.appendAssumeCapacity('\n');
@@ -1305,6 +1317,8 @@ fn insert(
 ) error{FileTooLong}!void {
     assert(text.len > 0);
     assert(cursor.offset < document.items.len);
+    const cursor_before = cursor.*;
+    errdefer assert(std.meta.eql(cursor.*, cursor_before));
     const offset = cursor.offset;
     try replace(document, dirty, cursor.offset, 0, text);
     cursor.update(document.items, offset + @as(u32, @intCast(text.len)), .snap_update);
@@ -1385,6 +1399,13 @@ fn paste(
     assert(scratch_buffer.len >= document.capacity);
 
     if (text.len == 0) return;
+
+    const cursor_before = cursor.*;
+    const clipboard_len_before = if (clipboard) |c| c.items.len else 0;
+    errdefer {
+        assert(std.meta.eql(cursor.*, cursor_before));
+        if (clipboard) |c| assert(c.items.len == clipboard_len_before);
+    }
 
     if (cursor.selection(document.items)) |selection| {
         // Save selection in scratch until it can be copied to the clipboard.
