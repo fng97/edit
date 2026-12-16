@@ -958,7 +958,7 @@ fn formatDocument(
 
         break :blk try runFormatter(io, switch (extension) {
             .@".c", .@".h", .@".cpp", .@".hpp" => &.{ "clang-format", "--style=Google" },
-            .@".md" => &.{ "prettier", "--parser", "markdown" },
+            .@".md" => &.{ "dprint", "fmt", "--stdin", "md" },
             .@".py" => &.{ "ruff", "format", "-" },
             .@".sh" => &.{ "shfmt", "--indent", "4" },
             .@".zig", .@".zon" => &.{ "zig", "fmt", "--stdin" },
