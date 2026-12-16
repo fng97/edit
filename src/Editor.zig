@@ -2598,7 +2598,7 @@ const ParserFuzzCtx = struct {
     input_buffer: [128]u8 = undefined,
 };
 
-fn fuzzParser(ctx: *ParserFuzzCtx, smith: *std.testing.Smith) !void {
+fn fuzzParser(ctx: *ParserFuzzCtx, smith: anytype) !void {
     @disableInstrumentation();
 
     var parser: Parser = .{ .paste_buffer = &ctx.paste_buffer };
@@ -2668,7 +2668,24 @@ fn fuzzParser(ctx: *ParserFuzzCtx, smith: *std.testing.Smith) !void {
 
 test "zig fuzz: parser" {
     var ctx: ParserFuzzCtx = .{};
-    try std.testing.fuzz(&ctx, fuzzParser, .{});
+    try std.testing.fuzz(&ctx, struct {
+        fn testOne(c: *ParserFuzzCtx, smith: *std.testing.Smith) !void {
+            return fuzzParser(c, smith);
+        }
+    }.testOne, .{});
+}
+
+test "rng fuzz: parser" {
+    var ctx: ParserFuzzCtx = .{};
+    var prng: std.Random.DefaultPrng = .init(std.testing.random_seed);
+    const random = prng.random();
+    for (0..build_options.fuzz_runs) |_| {
+        var smith: RngSmith = .{
+            .random = random,
+            .eos_chance = @as(u32, 1) << random.uintAtMost(u5, 10),
+        };
+        try fuzzParser(&ctx, &smith);
+    }
 }
 
 fn documentValid(document: []const u8) bool {
