@@ -9,13 +9,13 @@
 
 - Add lower/uppercase toggling (`u`, `U`).
 - Add comment toggling.
-- Add mouse scroll.
 - Add `{`, `}`, and `_` motions.
 - Add `%` motion.
 - Add `*` motion.
 - Yank, cut, and paste using system clipboard: `CSI ? 2004 h`, `CSI ? 2004 l`,
   `CSI 200 ~`, and `CSI 201 ~`.
 - Newlines should be included when highlighting. Highlighting doesn't work on a
+  blank cell so print a space for newlines.
 - Add basic in-file go-to-definition. Search for:
   - `fn search_term`
   - `const search_term`
@@ -29,7 +29,8 @@
 - Add grid writer that renders output so we can check things like cursor
   position, scroll (printed too many lines), etc.
 - Add some mutation testing to better gauge test coverage.
-  - Add tests for every error path.
+  - Add tests for every error path. Maybe I can have something similar to fuzzer
+    but only generates errors we need to be able to handle.
 - Undo. Use a ring buffer for fixed-size, overwriting oldest entries.
   - Sketch out implementation, then compare with Vim, Helix, Flow.
   - Diff for formatting changes?
@@ -48,8 +49,7 @@
 - Add an abstraction for editing (e.g. prompt should behave the same as insert
   mode).
   - Can command prompt use scratch buffer and just limit on viewport width?
-  - Add keybinds (e.g. CTRL+W to delete word). blank cell so print a space for
-    newlines.
+  - Add keybinds (e.g. CTRL+W to delete word).
 - Add timing instrumentation. Is 2ms max reasonable per-tick?
 - Add visual fuzzing repro replay tool.
 - Optimise rendering: keep render the same but double buffer and cell diff.
