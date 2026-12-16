@@ -5,6 +5,7 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run the app");
     const test_step = b.step("test", "Run tests");
     const repro_step = b.step("repro", "Reproduce fuzzer failure");
+    const lint_step = b.step("lint", "Lint sources");
     const install_step = b.getInstallStep();
 
     const target = b.standardTargetOptions(.{});
@@ -36,10 +37,7 @@ pub fn build(b: *std.Build) void {
         break :blk &run.step;
     });
 
-    test_step.dependOn(blk: {
-        const paths = b.pathList(&.{ "src", "build.zig" });
-        break :blk ziglint.addLint(b, ziglint_dep, paths);
-    });
+    lint_step.dependOn(ziglint.addLint(b, ziglint_dep, b.pathList(&.{ "src", "build.zig" })));
 
     run_step.dependOn(blk: {
         const main = b.addExecutable(.{
