@@ -10,10 +10,35 @@
 - Add lower/uppercase toggling (`u`, `U`).
 - Add comment toggling.
 - Add `{`, `}`, and `_` motions.
-- Add `%` motion.
+- Add `%` motion. Maybe call it `m` for matching?
 - Add `*` motion.
-- Newlines should be included when highlighting. Highlighting doesn't work on a
-  blank cell so print a space for newlines.
+- Better selection (keep it one-key). The selection is the state. Each key
+  computes its object from the cursor. If the selection already equals it, the
+  key grows it instead. Anchor at the head, cursor at the tail, snap updated.
+  - `s` word (same `characterKind`), again grows to the token (`W`/`E`/`B`).
+  - `}`/`{` paragraph (linewise), again extends to the next/previous one.
+  - ``"`` inside the nearest quotes on the line (", ', `), again includes them.
+  - `(` inside the nearest enclosing `()`/`[]`/`{}`, again includes the
+    brackets, then the next pair out. `)` same but brackets included.
+- Basic find and replace.
+- Bring back weighting strategies. Swarm the strategies themselves. Make the
+  file look like a file. Same for file name.
+- Add grid writer that renders output so we can check things like cursor
+  position, scroll (printed too many lines), etc in fuzzer.
+  - Good place to inject write failures.
+  - Feed each frame through `Parser`. Fail on unknown sequences.
+  - Track highlight to check the selection?
+- Add visual fuzzing repro replay tool. Draw frames from the grid. Salvage
+  `ai/repro-replay` and `ai/repro-subprocess` (replay in a child, open at the
+  crash).
+- Undo. Use a ring buffer for fixed-size, overwriting oldest entries.
+  - Fuzz: undo all and expect the loaded file, redo all and expect the end.
+  - Record each edit in replace as the offset, the new text's length and the old
+    bytes.
+  - On undo, the bytes about to be overwritten become the redo record.
+  - Group by normal-mode tick and by insert session.
+  - For formatting changes, trim the common prefix and suffix and record the
+    middle as one edit.
 - Add basic in-file go-to-definition. Search for:
   - `fn search_term`
   - `const search_term`
@@ -24,29 +49,15 @@
   - file search
   - grep selection
 
-- Add grid writer that renders output so we can check things like cursor
-  position, scroll (printed too many lines), etc.
-- Add some mutation testing to better gauge test coverage.
-  - Add tests for every error path. Maybe I can have something similar to fuzzer
-    but only generates errors we need to be able to handle.
-- Undo. Use a ring buffer for fixed-size, overwriting oldest entries.
-  - Sketch out implementation, then compare with Vim, Helix, Flow.
-  - Diff for formatting changes?
-- Allow tabs (without converting to spaces). Have to update all text functions
-  to be aware that size != cols.
 - Word motion improvements: Remove '_' from `alphanumeric`. Make it recognise
   camelCase?
 - Add hard wrapping functionality (e.g. for git message formatting).
-- Bring back weighting strategies. Swarm the strategies themselves. Make the
-  file look like a file. Same for file name.
 - Add AFL++ fuzzer.
 - Detect external changes to file.
-- Basic find and replace.
 - Add an abstraction for editing (e.g. prompt should behave the same as insert
   mode).
   - Add keybinds (e.g. CTRL+W to delete word).
 - Add timing instrumentation. Is 2ms max reasonable per-tick?
-- Add visual fuzzing repro replay tool.
 - Optimise rendering: keep render the same but double buffer and cell diff.
   Let's us keep rendering simple while reducing writes.
   - Once implemented, do it twice in debug mode so we can compare the result of
