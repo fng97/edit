@@ -22,7 +22,7 @@ pub fn build(b: *std.Build) !void {
     });
 
     const options = b.addOptions();
-    const fuzz_forever = filters.len == 1 and std.mem.eql(u8, filters[0], "rng fuzz: editor");
+    const fuzz_forever = filters.len == 1 and std.mem.startsWith(u8, filters[0], "rng fuzz:");
     options.addOption(u64, "fuzz_runs", if (fuzz_forever) std.math.maxInt(u64) else 2_000);
     mod.addOptions("build_options", options);
 
