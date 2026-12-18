@@ -143,8 +143,9 @@ pub fn tick(editor: *Editor, event: Event) error{WriteFailed}!bool {
             assert(lineNumber(document, editor.cursor.offset) <= editor.viewport.lastLine());
         },
         .paste => |text_raw| paste: {
+            const report = editor.mode == .normal or editor.mode == .insert;
             const text = text_raw orelse {
-                editor.mode = .{ .notify = .paste_too_long };
+                if (report) editor.mode = .{ .notify = .paste_too_long };
                 break :paste;
             };
             var cleaned: std.Io.Writer = .fixed(editor.scratch_buffer);
@@ -155,11 +156,11 @@ pub fn tick(editor: *Editor, event: Event) error{WriteFailed}!bool {
                     '\n' => if (i > 0 and text[i - 1] == '\r') {} else cleaned.writeByte('\n'),
                     0x20...0x7E => cleaned.writeByte(c),
                     else => {
-                        editor.mode = .{ .notify = .paste_invalid_character };
+                        if (report) editor.mode = .{ .notify = .paste_invalid_character };
                         break :paste;
                     },
                 }) catch {
-                    editor.mode = .{ .notify = .insert_would_oom };
+                    if (report) editor.mode = .{ .notify = .insert_would_oom };
                     break :paste;
                 };
             }
@@ -1680,7 +1681,12 @@ test "system clipboard" {
     _ = try editor.tick(.{ .paste = "a\x1b" });
     try std.testing.expectEqual(.paste_invalid_character, editor.mode.notify);
     _ = try editor.tick(.{ .paste = null });
+    try std.testing.expectEqual(.paste_invalid_character, editor.mode.notify);
+    _ = try editor.tick(.{ .key = .escape });
+    _ = try editor.tick(.{ .paste = null });
     try std.testing.expectEqual(.paste_too_long, editor.mode.notify);
+    _ = try editor.tick(.{ .key = .escape });
+    _ = try editor.tick(.{ .key = .{ .ascii = 'i' } });
     _ = try editor.tick(.{ .paste = "\t\t\t\t\t\t\t\t\t" });
     try std.testing.expectEqual(.insert_would_oom, editor.mode.notify);
     try std.testing.expectEqualStrings("  abx\n    y\nz\n", editor.document.items);
@@ -1697,6 +1703,14 @@ test "system clipboard" {
     _ = try editor.tick(.{ .paste = "12345\nx" });
     _ = try editor.tick(.{ .paste = "6789" });
     try std.testing.expectEqualStrings("12345678", editor.mode.prompt.items);
+    _ = try editor.tick(.{ .paste = null });
+    try std.testing.expectEqualStrings("12345678", editor.mode.prompt.items);
+    _ = try editor.tick(.{ .key = .escape });
+    _ = try editor.tick(.{ .key = .{ .ascii = ':' } });
+    _ = try editor.tick(.{ .key = .{ .ascii = 'q' } });
+    _ = try editor.tick(.{ .key = .enter });
+    _ = try editor.tick(.{ .paste = "a\x1b" });
+    try std.testing.expectEqual(.nosave, editor.mode);
     _ = try editor.tick(.{ .key = .escape });
 
     const frame = "\x1b[?2026h\x1b[2J\x1b[H\x1b[?2026l";
