@@ -1,7 +1,6 @@
 const std = @import("std");
-const ziglint = @import("ziglint");
 
-pub fn build(b: *std.Build) void {
+pub fn build(b: *std.Build) !void {
     const run_step = b.step("run", "Run the app");
     const test_step = b.step("test", "Run tests");
     const repro_step = b.step("repro", "Reproduce fuzzer failure");
@@ -15,8 +14,6 @@ pub fn build(b: *std.Build) void {
         "test-filter",
         "Filter tests by substring",
     ) orelse &.{};
-
-    const ziglint_dep = b.dependency("ziglint", .{ .optimize = .ReleaseFast });
 
     const mod = b.createModule(.{
         .root_source_file = b.path("src/Editor.zig"),
@@ -37,7 +34,16 @@ pub fn build(b: *std.Build) void {
         break :blk &run.step;
     });
 
-    lint_step.dependOn(ziglint.addLint(b, ziglint_dep, b.pathList(&.{ "src", "build.zig" })));
+    lint_step.dependOn(blk: {
+        const host = b.graph.host.result;
+        const name = if (host.os.tag == .linux) "ziglint_linux_amd64" else "ziglint_macos_arm64";
+        const ziglint = try b.dependencyLazy(name, .{});
+        const run = std.Build.Step.Run.create(b, "ziglint");
+        run.addFileArg(ziglint.path("ziglint"));
+        run.setCwd(b.path("."));
+        run.has_side_effects = true;
+        break :blk &run.step;
+    });
 
     run_step.dependOn(blk: {
         const main = b.addExecutable(.{

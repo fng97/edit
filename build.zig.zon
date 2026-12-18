@@ -2,9 +2,15 @@
     .name = .edit,
     .version = "0.0.0",
     .dependencies = .{
-        .ziglint = .{
-            .url = "git+https://github.com/fng97/ziglint#7186ec400d9dcda4601c04cd76e74289121cb55f",
-            .hash = "ziglint-0.9.0-t0bwL-gjCQCId5_HZfKa4qAmUCbABI5OvALzV9oxFtPq",
+        .ziglint_macos_arm64 = .{
+            .url = "https://github.com/baskingspot/ziglint/releases/download/v0.11.1/ziglint-v0.11.1-macos-arm64.tar.gz",
+            .hash = "N-V-__8AANk5FwC5diiH4g2MUBbhTVddvt3AewMBqlqnfx_5",
+            .lazy = true,
+        },
+        .ziglint_linux_amd64 = .{
+            .url = "https://github.com/baskingspot/ziglint/releases/download/v0.11.1/ziglint-v0.11.1-linux-x64.tar.gz",
+            .hash = "N-V-__8AAPl_GgDYz0c_hHBe6xJ93tLdw3dKEGXDqumkb0Od",
+            .lazy = true,
         },
     },
     .minimum_zig_version = "0.17.1",
