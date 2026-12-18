@@ -653,9 +653,8 @@ fn render(editor: *const Editor, cursor: Position) error{WriteFailed}!void {
             const cropped_tail = @min(line_tail, cropped_head + text_width);
             assert(cropped_tail - cropped_head <= text_width);
 
-            if (line_head == line_tail) {} // empty line
             // Handle selection highlighting.
-            else if (editor.cursor.selection(document)) |selection| {
+            if (editor.cursor.selection(document)) |selection| {
                 const esc_highlight = esc_highlight_foreground ++ esc_highlight_background;
 
                 // Should we have already started/stopped highlighting? E.g. anchor not within
@@ -665,13 +664,15 @@ fn render(editor: *const Editor, cursor: Position) error{WriteFailed}!void {
 
                 if (highlight) try writer.writeAll(esc_highlight);
 
-                for (cropped_head..cropped_tail) |offset| {
+                const newline_visible = line_head + line_offset_start <= line_tail and
+                    line_tail - cropped_head < text_width;
+                for (cropped_head..cropped_tail + @intFromBool(newline_visible)) |offset| {
                     if (offset == selection.head) {
                         highlight = true;
                         try writer.writeAll(esc_highlight);
                     }
 
-                    try writer.writeByte(document[offset]);
+                    try writer.writeByte(if (offset == line_tail) ' ' else document[offset]);
 
                     if (offset == selection.tail) {
                         highlight = false;
