@@ -1,7 +1,7 @@
 const std = @import("std");
-const Editor = @import("Editor");
-
 const assert = std.debug.assert;
+
+const Editor = @import("Editor");
 
 const terminal_init =
     // Use alternate screen. Stores original screen and cursor state and has no scrollback. See

@@ -10,11 +10,11 @@
 // 0x7  p    q    r    s    t    u    v    w    x    y    z    {    |    }    ~    DEL
 
 const std = @import("std");
+const assert = std.debug.assert;
 const builtin = @import("builtin");
 const build_options = @import("build_options");
 
 const Editor = @This();
-const assert = std.debug.assert;
 
 const esc_highlight_foreground = "\x1b[30m"; // black
 const esc_highlight_background = "\x1b[47m"; // white (light gray on most palettes)
