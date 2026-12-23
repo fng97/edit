@@ -27,10 +27,7 @@ pub fn build(b: *std.Build) !void {
     mod.addOptions("build_options", options);
 
     test_step.dependOn(blk: {
-        const run = b.addRunArtifact(b.addTest(.{
-            .root_module = mod,
-            .filters = filters,
-        }));
+        const run = b.addRunArtifact(b.addTest(.{ .root_module = mod, .filters = filters }));
         break :blk &run.step;
     });
 
@@ -61,7 +58,9 @@ pub fn build(b: *std.Build) !void {
         run.addPassthruArgs(); // pass args: e.g. zig build run -- arg1
         break :blk &run.step;
     });
-    test_step.dependOn(install_step); // make sure main executable gets built as part of tests
+    // Make sure main executable gets built as part of tests. Let's only do this in debug mode so it
+    // doesn't slow down launching the fuzzer.
+    if (optimize == .debug) test_step.dependOn(install_step);
 
     repro_step.dependOn(blk: {
         const repro = b.addExecutable(.{
@@ -73,7 +72,7 @@ pub fn build(b: *std.Build) !void {
                 .imports = &.{.{ .name = "Editor", .module = mod }},
             }),
         });
-        test_step.dependOn(&repro.step);
+        if (optimize == .debug) test_step.dependOn(&repro.step);
         const run = b.addRunArtifact(repro);
         run.addPassthruArgs();
         break :blk &run.step;
