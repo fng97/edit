@@ -17,7 +17,7 @@
   key grows it instead. Anchor at the head, cursor at the tail, snap updated.
   - `s` word (same `characterKind`), again grows to the token (`W`/`E`/`B`).
   - `}`/`{` paragraph (linewise), again extends to the next/previous one.
-  - ``"`` inside the nearest quotes on the line (", ', `), again includes them.
+  - `"` inside the nearest quotes on the line, again includes them.
   - `(` inside the nearest enclosing `()`/`[]`/`{}`, again includes the
     brackets, then the next pair out. `)` same but brackets included.
 - Basic find and replace.
